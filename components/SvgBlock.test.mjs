@@ -1,114 +1,69 @@
-import "../tests/setup-dom.mjs";
 import assert from "node:assert/strict";
-import test from "node:test";
+import "../tests/setup-dom.mjs";
+import test, { afterEach } from "node:test";
 import React from "react";
+import { cleanup, fireEvent, render } from "@testing-library/react/pure.js";
 import { renderToStaticMarkup } from "react-dom/server";
+import { createJiti } from "jiti";
 
-// SvgBlock parses at render time with the browser globals; jsdom provides
-// them on window, so expose them before importing the component.
-globalThis.DOMParser = window.DOMParser;
-globalThis.XMLSerializer = window.XMLSerializer;
+const jiti = createJiti(import.meta.url, {
+  jsx: { runtime: "automatic" },
+  tsconfigPaths: true,
+});
+const { SvgBlock } = await jiti.import("./SvgBlock.tsx");
+afterEach(cleanup);
 
-const { SvgBlock, parseSvgMarkup } = await import("./SvgBlock.tsx");
-const { markdownCodeRenderer } = await import("./MarkdownCode.tsx");
+const simpleSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4"/></svg>';
+// Deliberately hostile: a <script> element plus an onload handler, the two
+// vectors SVG-as-document would execute.
+const maliciousSvg = '<svg xmlns="http://www.w3.org/2000/svg" onload="window.pwned=1"><script>window.pwned=2</script><circle cx="2" cy="2" r="1"/></svg>';
 
-const validSvg = `<svg viewBox="0 0 420 90" font-family="system-ui, sans-serif">
-  <text x="0" y="18" font-size="13" fill="var(--muted)">svg block renders inline</text>
-  <rect x="0" y="30" width="400" height="46" rx="6" fill="none" stroke="var(--border)"/>
-</svg>`;
+test("SvgBlock previews via an <img> data URL, never inlining markup or executing embedded script/onload", () => {
+  const html = renderToStaticMarkup(React.createElement(SvgBlock, { code: maliciousSvg }));
 
-test("parseSvgMarkup keeps a valid svg and normalizes its root", () => {
-  const markup = parseSvgMarkup(validSvg);
-  assert.match(markup, /<svg[^>]*viewBox="0 0 420 90"/);
-  assert.match(markup, /max-width:100%;height:auto/);
-  assert.match(markup, /fill="currentColor"/);
-  assert.match(markup, /xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
-  // Theme-variable fills survive sanitization.
-  assert.match(markup, /fill="var\(--muted\)"/);
+  const match = html.match(/src="(data:image\/svg\+xml;charset=utf-8,[^"]*)"/);
+  assert.ok(match, "expected an <img> with a data:image/svg+xml src");
+  assert.equal(decodeURIComponent(match[1].slice("data:image/svg+xml;charset=utf-8,".length)), maliciousSvg);
+
+  // No literal <svg>/<script> markup anywhere in the rendered HTML — the only
+  // trace of the hostile source is inside the percent-encoded data URL.
+  assert.doesNotMatch(html, /<svg[\s>]/);
+  assert.doesNotMatch(html, /<script/);
+  assert.doesNotMatch(html.replace(match[0], ""), /onload=/);
 });
 
-test("parseSvgMarkup strips script, event handlers, foreignObject, style and javascript hrefs", () => {
-  const markup = parseSvgMarkup(`<svg viewBox="0 0 10 10" onload="alert(1)" xmlns:xlink="http://www.w3.org/1999/xlink">
-    <script>alert(2)</script>
-    <style>rect { fill: red; }</style>
-    <foreignObject><div>evil</div></foreignObject>
-    <a href="javascript:alert(3)"><text>x</text></a>
-    <a xlink:href="data:text/html,&lt;script&gt;alert(4)&lt;/script&gt;"><text>y</text></a>
-    <rect width="10" height="10" />
-  </svg>`);
-  assert.doesNotMatch(markup, /<script/);
-  assert.doesNotMatch(markup, /onload/);
-  assert.doesNotMatch(markup, /foreignObject/);
-  assert.doesNotMatch(markup, /<style/);
-  assert.doesNotMatch(markup, /javascript:/);
-  assert.doesNotMatch(markup, /data:text\/html/);
-  assert.match(markup, /<rect/);
+test("SvgBlock shows source while streaming with the toggle disabled, then previews by default once streaming ends", () => {
+  const view = render(React.createElement(SvgBlock, { code: simpleSvg, isStreaming: true }));
+
+  assert.equal(view.container.querySelector("img"), null);
+  assert.match(view.container.textContent, /<rect/);
+  const toggle = view.getByRole("button", { name: "Preview" });
+  assert.ok(toggle.disabled);
+
+  view.rerender(React.createElement(SvgBlock, { code: simpleSvg, isStreaming: false }));
+  assert.ok(view.container.querySelector("img"), "preview shown by default once streaming finishes");
+
+  fireEvent.click(view.getByRole("button", { name: "Source" }));
+  assert.equal(view.container.querySelector("img"), null);
+  assert.match(view.container.textContent, /<rect/);
 });
 
-test("parseSvgMarkup blocks data: svg hrefs, vbscript: hrefs and dangerous style urls", () => {
-  const markup = parseSvgMarkup(`<svg viewBox="0 0 10 10" xmlns:xlink="http://www.w3.org/1999/xlink">
-    <use xlink:href="data:image/svg+xml,&lt;svg&gt;&lt;script&gt;alert(1)&lt;/script&gt;&lt;/svg&gt;" />
-    <image href="data:image/svg+xml,&lt;svg&gt;&lt;script&gt;alert(2)&lt;/script&gt;&lt;/svg&gt;" />
-    <a href="vbscript:alert(3)"><text>x</text></a>
-    <rect width="10" height="10" style="background: url('javascript:alert(4)')" />
-    <circle r="5" style="width: expression(alert(5))" />
-    <ellipse rx="5" ry="5" style="fill: red" />
-  </svg>`);
-  assert.doesNotMatch(markup, /data:image\/svg\+xml/);
-  assert.doesNotMatch(markup, /vbscript:/);
-  assert.doesNotMatch(markup, /javascript:/);
-  assert.doesNotMatch(markup, /expression\(/);
-  // The elements survive with the dangerous attributes removed…
-  assert.match(markup, /<use/);
-  assert.match(markup, /<image/);
-  assert.match(markup, /<rect/);
-  assert.match(markup, /<circle/);
-  // …while a benign style attribute is kept.
-  assert.match(markup, /fill: red/);
+test("SvgBlock falls back to source with a notice when the image fails to decode", () => {
+  const view = render(React.createElement(SvgBlock, { code: "<svg>not actually valid as an image</svg>" }));
+  assert.ok(view.container.querySelector("img"));
+
+  fireEvent.error(view.container.querySelector("img"));
+  assert.equal(view.container.querySelector("img"), null);
+  assert.match(view.container.textContent, /not actually valid as an image/);
 });
 
-test("parseSvgMarkup keeps an explicit root fill instead of forcing currentColor", () => {
-  const markup = parseSvgMarkup(`<svg viewBox="0 0 10 10" fill="red"><rect width="10" height="10" /></svg>`);
-  assert.match(markup, /fill="red"/);
-  assert.doesNotMatch(markup, /fill="currentColor"/);
-});
-
-test("parseSvgMarkup returns null for malformed markup and non-svg roots", () => {
-  assert.equal(parseSvgMarkup(`<svg viewBox="0 0 10 10"><rect`), null);
-  assert.equal(parseSvgMarkup(`<html><body>not svg</body></html>`), null);
-  assert.equal(parseSvgMarkup(``), null);
-});
-
-test("SvgBlock renders a valid fence inline with theme aliases on the wrapper", () => {
-  const html = renderToStaticMarkup(React.createElement(SvgBlock, { code: validSvg }));
-  assert.match(html, /markdown-svg-block/);
-  assert.match(html, /<svg[^>]*viewBox="0 0 420 90"/);
-  assert.match(html, /--muted:var\(--text-muted\)/);
-  assert.doesNotMatch(html, /markdown-code-block/);
-});
-
-test("SvgBlock falls back to the code block for malformed svg", () => {
-  const html = renderToStaticMarkup(React.createElement(SvgBlock, { code: `<svg viewBox="0 0 10 10"><rect` }));
-  assert.match(html, /markdown-code-block/);
-  assert.match(html, />svg</);
-});
-
-test("markdown code renderer dispatches svg to SvgBlock and leaves mermaid and json alone", () => {
-  const Code = markdownCodeRenderer({});
-  const svgHtml = renderToStaticMarkup(
-    React.createElement(Code, { className: "language-svg", children: validSvg }),
-  );
-  assert.match(svgHtml, /markdown-svg-block/);
-
-  const mermaidHtml = renderToStaticMarkup(
-    React.createElement(Code, { className: "language-mermaid", children: "graph TD\n  A-->B" }),
-  );
-  assert.match(mermaidHtml, />(Preview|mermaidBlock\.preview)</);
-  assert.doesNotMatch(mermaidHtml, /markdown-svg-block/);
-
-  const jsonHtml = renderToStaticMarkup(
-    React.createElement(Code, { className: "language-json", children: `{\n  "a": 1\n}` }),
-  );
-  assert.match(jsonHtml, /markdown-code-block/);
-  assert.match(jsonHtml, />json</);
+test("SvgBlock skips the preview entirely above the size guard", () => {
+  const huge = `<svg>${"x".repeat(1_000_001)}</svg>`;
+  // isStreaming: true keeps CodeBlock from lazily loading the syntax
+  // highlighter — irrelevant here and pathologically slow on a megabyte of
+  // a single repeated character.
+  const view = render(React.createElement(SvgBlock, { code: huge, isStreaming: true }));
+  assert.equal(view.container.querySelector("img"), null);
+  // Only Copy renders above the guard — no Preview/Source toggle alongside it.
+  assert.equal(view.queryByRole("button", { name: /preview|source/i }), null, "no toggle above the size guard");
 });
