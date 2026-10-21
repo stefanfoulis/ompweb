@@ -470,6 +470,8 @@
   "chatInput.modelsLabel": "Models",
   "chatInput.providersLabel": "Providers",
   "chatInput.addProviders": "Add Providers",
+  "chatInput.modelsLatest": "Latest",
+  "chatInput.modelsAllVersions": "All versions",
   "chatInput.changeReasoning": "Change reasoning level",
   "chatInput.changeReasoningTitle": "Change reasoning level: {level}",
   "chatInput.reasoningAuto": "Auto",
