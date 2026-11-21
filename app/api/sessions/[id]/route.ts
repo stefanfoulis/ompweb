@@ -21,6 +21,7 @@ const RETRIABLE_SESSION_CODES: Record<string, true> = {
   session_restarting: true,
   session_unresponsive: true,
 };
+import { setSessionPinned } from "@/lib/pin-store";
 
 /** Stable, client-safe error body for catch-all handlers: details go to the
  *  server log only, never to the browser. */
@@ -232,6 +233,7 @@ export async function DELETE(
     }
     invalidateHostSessionList(resolved.host.id);
     clearExitedRpcSession(id);
+    setSessionPinned(id, false); // the session is gone; so is any pin on it
     try {
       removeSessionWatches(id);
     } catch (error) {
