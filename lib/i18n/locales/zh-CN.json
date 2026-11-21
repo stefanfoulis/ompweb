@@ -1290,6 +1290,8 @@
   "sessionSidebar.loadFailed": "会话加载失败：{detail}",
   "sessionSidebar.loading": "加载中...",
   "sessionSidebar.new": "新建会话",
+  "sessionSidebar.chats": "聊天",
+  "sessionSidebar.newChat": "新建聊天",
   "sessionSidebar.newSessionIn": "在 {cwd} 新建会话",
   "sessionSidebar.newWorktree": "新建工作树…",
   "sessionSidebar.newWorktreeTitle": "为某个分支创建工作树检出",
