@@ -46,6 +46,7 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 - **skills.sh accepts package names on install.** Installing a skill by its package name no longer fails (#499, #548).
 - **The upload-retention retry timer fires on Windows.** The retry that tells a host its upload-retention policy was lost when nothing kept the event loop alive; the timer is now kept referenced so it fires (#536, #550).
 - **A session that fails to start says why.** When omp exits during startup, "This machine" and linked hosts alike now show the reason from omp's own stderr (for example the model it could not restore) instead of only "omp exited during startup".
+- **The chat header follows `/move`.** After moving a session to another directory, the breadcrumb above the chat kept naming the old folder until the page was reloaded, while the sidebar already listed the session in its new workspace. The header now takes the session's current directory from the session list.
 
 ### Added
 
