@@ -45,6 +45,7 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 - **Completed turns are labelled "Completed N steps".** A finished turn folds to one summary row naming its step count (#354, #553).
 - **skills.sh accepts package names on install.** Installing a skill by its package name no longer fails (#499, #548).
 - **The upload-retention retry timer fires on Windows.** The retry that tells a host its upload-retention policy was lost when nothing kept the event loop alive; the timer is now kept referenced so it fires (#536, #550).
+- **A session that fails to start says why.** When omp exits during startup, "This machine" and linked hosts alike now show the reason from omp's own stderr (for example the model it could not restore) instead of only "omp exited during startup".
 
 ## [v0.7.4] - 2026-11-20
 
