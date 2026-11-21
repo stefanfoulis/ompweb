@@ -302,6 +302,7 @@ const PASSTHROUGH_COMMANDS = new Set([
   "get_client_message_status",
   "cancel_scheduled_prompt",
   "send_scheduled_prompt_now",
+  "continue",
 ]);
 
 // Outlasts omp's cold prediction-daemon start (up to 3 × 30s start rounds plus a
