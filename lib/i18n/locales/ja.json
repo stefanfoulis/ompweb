@@ -1281,6 +1281,8 @@
   "sessionSidebar.loading": "読み込み中...",
   "sessionSidebar.mainBadge": "main",
   "sessionSidebar.new": "新しいセッション",
+  "sessionSidebar.chats": "チャット",
+  "sessionSidebar.newChat": "新しいチャット",
   "sessionSidebar.newSessionIn": "{cwd} で新しいセッション",
   "sessionSidebar.newWorktree": "新しいワークツリー…",
   "sessionSidebar.newWorktreeTitle": "ブランチのワークツリーチェックアウトを作成します",
