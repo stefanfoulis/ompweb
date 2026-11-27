@@ -125,6 +125,31 @@ test("an awaiting-input session shows the question icon, through the same set th
   assert.equal(view.container.querySelectorAll('[aria-label="Waiting for your input"]').length, 1);
 });
 
+test("a row links to its session: a plain click selects in place, a modified click is left to the browser", () => {
+  const selected = [];
+  const view = renderList({
+    sessions: [session("linked", { hostId: "box" })],
+    runningSessionIds: new Set(["linked"]),
+    onSelectSession: (s) => selected.push(s.id),
+  });
+  const link = view.container.querySelector("a.session-item-button");
+  assert.equal(link.getAttribute("href"), "?session=linked&host=box");
+
+  const plain = new window.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+  act(() => { link.dispatchEvent(plain); });
+  assert.deepEqual(selected, ["linked"]);
+  assert.equal(plain.defaultPrevented, true);
+
+  // jsdom cannot load another document; a same-document href lets it follow the link.
+  link.setAttribute("href", "#linked");
+  for (const modifier of ["ctrlKey", "metaKey", "shiftKey"]) {
+    const modified = new window.MouseEvent("click", { bubbles: true, cancelable: true, button: 0, [modifier]: true });
+    act(() => { link.dispatchEvent(modified); });
+    assert.equal(modified.defaultPrevented, false, `${modifier} keeps the link's default`);
+  }
+  assert.deepEqual(selected, ["linked"]);
+});
+
 test("a registry alias replaces the folder name, and the empty state explains pinning", () => {
   const view = renderList({
     sessions: [session("one")],
