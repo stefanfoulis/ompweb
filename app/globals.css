@@ -1844,6 +1844,7 @@ html[data-touch-targets="accessible"] :is(.image-lightbox-stepper button, .image
   border: none;
   padding: 0;
   cursor: pointer;
+  text-decoration: none;
 }
 .session-item-button:focus-visible,
 .session-item-icon-button:focus-visible,

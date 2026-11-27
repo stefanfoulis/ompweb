@@ -152,7 +152,7 @@ for (const pinned of [false, true]) {
       addProjectOpen: false, setAddProjectOpen: noop, onOpenArchive: noop,
     };
     const { rerender } = render(React.createElement(SessionSidebar, props));
-    const fork = await screen.findByRole("button", { name: pinnedFork.name, current: true });
+    const fork = await screen.findByRole("link", { name: pinnedFork.name, current: true });
     assert.equal(screen.queryByRole("button", { name: /Review\.Tests/ }), null, "no subagent rows while the session itself is shown");
 
     rerender(React.createElement(SessionSidebar, { ...props, subagent }));
@@ -165,7 +165,7 @@ for (const pinned of [false, true]) {
 
     rerender(React.createElement(SessionSidebar, props));
     assert.equal(screen.queryByRole("button", { name: /Review\.Tests/ }), null, "the child row leaves with the child view");
-    assert.ok(screen.getByRole("button", { name: pinnedFork.name, current: true }));
+    assert.ok(screen.getByRole("link", { name: pinnedFork.name, current: true }));
   });
 }
 
