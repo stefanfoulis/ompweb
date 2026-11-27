@@ -18,6 +18,7 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 - **A session that fails to start says why.** When omp exits during startup, "This machine" and linked hosts alike now show the reason from omp's own stderr (for example the model it could not restore) instead of only "omp exited during startup".
 - **The chat header follows `/move`.** After moving a session to another directory, the breadcrumb above the chat kept naming the old folder until the page was reloaded, while the sidebar already listed the session in its new workspace. The header now takes the session's current directory from the session list.
 - **Ask forms show their pictures.** An `<img>` or inline `<svg>` in an agent's `ask` form was silently dropped. A loaded `<img src="data:…">` now draws as its own block (an unloaded or non-`data:` src shows its alt text instead); an inline `<svg>` draws through a `data:image/svg+xml` image, so nothing inside it ever runs; inside a `<label>` either still contributes only its alt text, as it already did for plain text.
+- **Ctrl/Cmd-click opens a sidebar session in a new tab.** Session rows were plain buttons, so modified and middle clicks did nothing special. A row's title is now a real link to `?session=…&host=…`: Ctrl/Cmd-click and middle-click open it in a new tab, Shift-click in a new window, and a plain click still switches sessions in place.
 
 ### Added
 
