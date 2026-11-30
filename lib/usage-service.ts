@@ -1,22 +1,50 @@
-import { statSync } from "fs";
-import { basename } from "path";
+import { closeSync, openSync, statSync } from "fs";
+import { basename, join } from "path";
 import { readModelsConfig } from "./omp/models-config";
-import { forEachFileLineSync, invalidateSessionFileListCache } from "./omp/session-files";
+import { forEachFileLineSync, readSessionHeaderSync } from "./omp/session-files";
+import { SUBAGENT_ID_RE } from "./subagent-types";
 import { isRecord } from "./type-guards";
 import {
   calculateCacheSavings,
   calculateUsageCost,
+  clearRatesCache,
   resolveModelRates,
 } from "./usage-rates";
-import { getUsageReportFromDb } from "./usage-db";
 import type {
-  UsageQueryOptions,
   UsageRecord,
-  UsageReport,
   UsageTimeRange,
 } from "./usage-types";
 
+/**
+ * Version of the rules `parseSessionUsage` applies. Bump it whenever those
+ * rules change what a transcript yields: records from other rules are never
+ * reused. It is stored per synced file in usage.db — per file, not per
+ * database, because several omp-web builds can share one usage.db, so a file
+ * last synced by any other rule set is re-parsed — and on every in-memory
+ * cache entry, since the cache lives on globalThis and outlives a dev hot
+ * reload that brings in new rules.
+ * v2: artifact transcripts counted; entry ids, task-summary targets and the
+ * owning session's start stored.
+ * v3: lines whose numbers no request can have are skipped.
+ */
+export const USAGE_PARSER_VERSION = 3;
+
+/** The most one request can report. A record beyond it, or with a token count that is no whole number, is a malformed
+ * line. Kept out, the rows left cannot make a report's cost sums go non-finite. */
+export const USAGE_RECORD_LIMITS = { tokens: 1e9, cost: 1e6 };
+
+/** Whether every number of `record` is one a request can have. */
+export function hasPlausibleNumbers(record: UsageRecord): boolean {
+  const count = (value: number) => Number.isInteger(value) && value >= 0 && value <= USAGE_RECORD_LIMITS.tokens;
+  return count(record.input) && count(record.output) && count(record.reasoning)
+    && count(record.cacheRead) && count(record.cacheWrite) && count(record.totalTokens)
+    && record.cost >= 0 && record.cost <= USAGE_RECORD_LIMITS.cost
+    && Math.abs(record.cacheSavings) <= USAGE_RECORD_LIMITS.cost
+    && Number.isFinite(record.timestamp) && Number.isFinite(record.sessionStarted);
+}
+
 interface SessionUsageCacheEntry {
+  parserVersion: number;
   mtimeMs: number;
   size: number;
   records: UsageRecord[];
@@ -62,10 +90,12 @@ function setUsageCacheEntry(filePath: string, entry: SessionUsageCacheEntry): vo
   }
 }
 
-/** Clear in-memory usage cache (useful on session mutation or manual refresh). */
+/** Clear the in-memory usage cache and the model rates cached beside it (manual refresh): both keep the prices
+ * `models.yml` had when they were read. */
 export function invalidateUsageCache(): void {
   globalThis.__ompUsageCache?.clear();
   usageCacheApproxBytes = 0;
+  clearRatesCache();
 }
 
 /**
@@ -160,34 +190,59 @@ export function computeTimeRangeBounds(
 }
 
 /**
- * Parse an individual session .jsonl file and extract all Assistant usage records.
+ * Parse one transcript .jsonl file and extract all Assistant usage records.
  * Uses mtime + file size cache to avoid disk reading on subsequent requests.
+ *
+ * `sessionFile` is the session that owns the transcript. For a transcript in
+ * that session's artifacts directory (subagent, advisor, `/tan` clone,
+ * extension sub-session) the records carry the owner's id and cwd rather than
+ * the transcript's own header, so they count toward that session and project.
+ *
+ * A transcript that cannot be read to its end yields what was read, uncached.
+ * With `strict` that throws instead, as does an unreadable file or owner: the
+ * caller stores the result as the whole transcript.
  */
-export function parseSessionUsage(filePath: string, customModelsConfig = readModelsConfig()): UsageRecord[] {
+export function parseSessionUsage(
+  filePath: string,
+  customModelsConfig = readModelsConfig(),
+  sessionFile = filePath,
+  strict = false,
+): UsageRecord[] {
   let stats;
   try {
     stats = statSync(filePath);
     if (!stats.isFile() || stats.size === 0) return [];
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     return [];
   }
 
   const cache = getUsageCache();
   const cached = cache.get(filePath);
-  if (cached && cached.mtimeMs === stats.mtimeMs && cached.size === stats.size) {
+  if (cached && cached.parserVersion === USAGE_PARSER_VERSION && cached.mtimeMs === stats.mtimeMs && cached.size === stats.size) {
     return cached.records;
   }
 
-  let sessionId = basename(filePath, ".jsonl");
-  let sessionCwd = "";
+  const isArtifact = sessionFile !== filePath;
+  const owner = isArtifact ? readSessionHeaderSync(sessionFile) : null;
+  // An owner that opens but has no header is malformed and its artifacts go by its file name; one that does not open throws.
+  if (strict && isArtifact && !owner) closeSync(openSync(sessionFile, "r"));
+  let sessionId = owner?.id ?? basename(sessionFile, ".jsonl");
+  let sessionCwd = owner?.cwd ?? "";
   let sessionTimestamp = stats.mtimeMs;
+  const ownerStarted = owner ? Date.parse(owner.timestamp) : NaN;
+  let sessionStarted = Number.isFinite(ownerStarted) ? ownerStarted : stats.mtimeMs;
   let activeProvider = "";
   let activeModel = "";
   const records: UsageRecord[] = [];
+  const keep = (record: UsageRecord): void => {
+    if (hasPlausibleNumbers(record)) records.push(record);
+  };
 
   try {
     forEachFileLineSync(filePath, (rawLine) => {
       if (!rawLine || rawLine.length < 5) return;
+      if (!rawLine.includes('"usage"') && !rawLine.includes('"session"') && !rawLine.includes('"model_change"')) return;
       let parsed: Record<string, unknown>;
       try {
         parsed = JSON.parse(rawLine);
@@ -199,11 +254,14 @@ export function parseSessionUsage(filePath: string, customModelsConfig = readMod
       const type = parsed.type;
 
       if (type === "session") {
-        if (typeof parsed.id === "string") sessionId = parsed.id;
-        if (typeof parsed.cwd === "string") sessionCwd = parsed.cwd;
+        if (!isArtifact && typeof parsed.id === "string") sessionId = parsed.id;
+        if (!isArtifact && typeof parsed.cwd === "string") sessionCwd = parsed.cwd;
         if (typeof parsed.timestamp === "string") {
           const t = new Date(parsed.timestamp).getTime();
-          if (!isNaN(t)) sessionTimestamp = t;
+          if (!isNaN(t)) {
+            sessionTimestamp = t;
+            if (!isArtifact) sessionStarted = t;
+          }
         }
         return;
       }
@@ -261,7 +319,7 @@ export function parseSessionUsage(filePath: string, customModelsConfig = readMod
             const cacheSavings = calculateCacheSavings(rawUsage, rates);
 
             if (totalTokens > 0 || cost > 0) {
-              records.push({
+              keep({
                 timestamp,
                 sessionId,
                 sessionCwd,
@@ -276,14 +334,32 @@ export function parseSessionUsage(filePath: string, customModelsConfig = readMod
                 cost,
                 cacheSavings,
                 costQuality: quality,
+                entryId: typeof parsed.id === "string" ? parsed.id : undefined,
+                sessionStarted,
               });
             }
           }
         } else if (role === "toolResult" && msg.toolName === "task" && isRecord(msg.details)) {
-          // Subagent task dispatches may carry usage results
+          // A subagent that keeps its own transcript in the artifacts directory
+          // is counted from that transcript, so the summary names the file it
+          // duplicates and counts only while no copy of it has that transcript.
+          // Its entry id (task entry id + subagent id) lets copies of this
+          // summary made by /tan or a branch be recognized too (both decided per
+          // report, see collectUncountedUsage in usage-db.ts). Background
+          // subagents never report usage here at all.
+          //
+          // omp writes a spawn's transcript into the artifacts directory of the
+          // session that ran the `task` call — that session's own file minus
+          // `.jsonl` (leaseArtifacts in omp's task/structured-subagent.ts) — which
+          // is the file this result is in, not the top-level owning session. So a
+          // nested spawn `Parent.Child` whose result is in `<session>/Parent.jsonl`
+          // lives at `<session>/Parent/Parent.Child.jsonl`.
           const results = Array.isArray(msg.details.results) ? msg.details.results : [];
-          for (const res of results) {
+          for (const [index, res] of results.entries()) {
             if (isRecord(res) && isRecord(res.usage)) {
+              const subagentFile = typeof res.id === "string" && SUBAGENT_ID_RE.test(res.id)
+                ? join(filePath.slice(0, -".jsonl".length), `${res.id}.jsonl`)
+                : undefined;
               const u = res.usage;
               const subModel = typeof res.resolvedModel === "string"
                 ? res.resolvedModel
@@ -322,7 +398,7 @@ export function parseSessionUsage(filePath: string, customModelsConfig = readMod
               const cacheSavings = calculateCacheSavings(u, rates);
 
               if (totalTokens > 0 || cost > 0) {
-                records.push({
+                keep({
                   timestamp,
                   sessionId,
                   sessionCwd,
@@ -337,6 +413,11 @@ export function parseSessionUsage(filePath: string, customModelsConfig = readMod
                   cost,
                   cacheSavings,
                   costQuality: quality,
+                  entryId: typeof parsed.id === "string"
+                    ? `${parsed.id}#${typeof res.id === "string" ? res.id : index}`
+                    : undefined,
+                  subagentFile,
+                  sessionStarted,
                 });
               }
             }
@@ -344,11 +425,14 @@ export function parseSessionUsage(filePath: string, customModelsConfig = readMod
         }
       }
     });
-  } catch {
-    // Return partially collected records on read error
+  } catch (error) {
+    if (strict) throw error;
+    // Not cached: its stamp would vouch for a transcript that was only partly read.
+    return records;
   }
 
   setUsageCacheEntry(filePath, {
+    parserVersion: USAGE_PARSER_VERSION,
     mtimeMs: stats.mtimeMs,
     size: stats.size,
     records,
@@ -356,16 +440,4 @@ export function parseSessionUsage(filePath: string, customModelsConfig = readMod
   });
 
   return records;
-}
-
-/**
- * Generate full usage report over all sessions according to query options.
- * Backed by the persistent local SQLite usage database.
- */
-export async function getUsageReport(options: UsageQueryOptions = {}): Promise<UsageReport> {
-  if (options.forceRefresh) {
-    invalidateUsageCache();
-    invalidateSessionFileListCache();
-  }
-  return getUsageReportFromDb(options);
 }

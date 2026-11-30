@@ -1,13 +1,14 @@
 import { watch, type FSWatcher } from "fs";
 import { join } from "path";
 import {
-  getAgentDir,
   invalidateSessionEntriesCache,
   invalidateSessionListCache,
   invalidateSessionListMeta,
   listAllSessions,
   resolveSessionIdByPath,
 } from "./session-reader";
+import { getSessionsDir } from "./omp/paths";
+import { invalidateLocalSessionLists } from "./hosts/session-index";
 
 // omp owns the writes to a session's JSONL. ompweb streams RPC events only for
 // the sessions it spawned itself, so a session started outside the web UI — by
@@ -40,6 +41,7 @@ function flush(): void {
     // filename was null — fs.watch coalesced the event or overflowed. We
     // don't know which file changed, so fall back to the full invalidation.
     invalidateSessionListCache();
+    invalidateLocalSessionLists();
     void rescanAndNotify();
     return;
   }
@@ -48,7 +50,11 @@ function flush(): void {
   // list's mtimes and message counts are stale) and invalidate ONLY the
   // changed sessions' parse caches, leaving unrelated sessions cached.
   invalidateSessionListMeta();
-  for (const path of paths) invalidateSessionEntriesCache(path);
+  // The sidebar lists this machine's sessions through its daemon: its caches go stale the same way.
+  for (const path of paths) {
+    invalidateSessionEntriesCache(path);
+    invalidateLocalSessionLists(path);
+  }
 
   void Promise.all(paths.map((path) => resolveSessionIdByPath(path).catch(() => undefined)))
     .then((ids) => {
@@ -94,7 +100,12 @@ function scheduleRetry(): void {
 
 function ensureWatcher(): void {
   if (watcher || retryTimer) return;
-  const sessionsDir = join(getAgentDir(), "sessions");
+  // Watch the directory the session lister actually reads. Deriving this
+  // from getAgentDir() broke the XDG layout ($XDG_DATA_HOME/omp/sessions):
+  // the watcher then watched ~/.omp/agent/sessions, so external session
+  // changes never reached the sidebar for XDG users (or it retried a
+  // nonexistent directory forever).
+  const sessionsDir = getSessionsDir();
   try {
     watcher = watch(sessionsDir, { recursive: true, persistent: false }, (_event, filename) => {
       if (!filename) {
