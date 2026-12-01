@@ -8,6 +8,7 @@ All notable changes to **omp-web** (`@kahme247/ompweb`) are documented in this f
 
 ### Added
 
+- **Session tabs above the chat are now optional, and off by default.** Settings → Interface & Behavior → "Show session tabs above the chat" turns the strip on. While it is off, opened sessions are not collected as tabs; use browser tabs instead (Ctrl/Cmd-click a session in the sidebar).
 - **Usage now includes linked hosts.** Settings → Usage counts the tokens and cost of sessions on every linked host, not only this machine. Each host's daemon reads its own transcripts and the web server keeps a copy, so a host that goes offline keeps its last numbers. A new **Host** breakdown shows each machine's share and when an offline host last synced, and project rows name their host. A host that is still syncing fills in on its own. Refresh reads every host's sessions again, priced with that host's `models.yml`. A host on an older ompweb is listed as needing an update.
 
 ### Fixed

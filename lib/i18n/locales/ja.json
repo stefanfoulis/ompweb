@@ -1585,6 +1585,8 @@
   "settingsConfig.expandThinkingByDefaultDesc": "各思考ブロックを表示された時点で展開し（ストリーミング中も含む）、「プロセス詳細」にまとめずに表示します。1つずつクリックせずに推論を読めます。手動での折りたたみも引き続き可能です。",
   "settingsConfig.openUrlAutomatically": "エージェントのリンクを確認せずに開く",
   "settingsConfig.openUrlAutomaticallyDesc": "表示中のセッションでエージェントが開くリンクを、すぐに新しいタブで開きます。他のセッションからのリンクは常に確認します。ブラウザーがポップアップをブロックする場合があります。",
+  "settingsConfig.sessionTabsVisible": "チャットの上にセッションタブを表示",
+  "settingsConfig.sessionTabsVisibleDesc": "開いたセッションをチャットの上にタブとして残します。オフのままにするとブラウザーのタブを使えます。サイドバーのセッションを Ctrl/Cmd クリックすると新しいブラウザータブで開きます。",
   "settingsConfig.scopeNativeSelectAll": "ネイティブの「すべて選択」の範囲を制限（試験的）",
   "settingsConfig.scopeNativeSelectAllDesc": "ブラウザーやタッチメニューによるページ全体の選択を、操作中のメッセージ、チャット、ファイル内に制限します。意図的なページ全体の選択も制限される場合があります。選択ハンドルやメニューに問題がある場合はオフにしてください。キーボードショートカットには影響しません。",
   "settingsConfig.completionSound": "完了音",

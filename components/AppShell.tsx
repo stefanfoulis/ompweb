@@ -125,6 +125,7 @@ const PROVIDER_USAGE_VISIBLE_STORAGE_KEY = "omp-web:provider-usage-visible";
 const NATIVE_SELECT_ALL_STORAGE_KEY = "omp-web:scope-native-select-all";
 const OPEN_URL_AUTOMATICALLY_STORAGE_KEY = "omp-web:open-url-automatically";
 const SESSION_TABS_STORAGE_KEY = "omp-web:session-tabs";
+const SESSION_TABS_VISIBLE_STORAGE_KEY = "omp-web:session-tabs-visible";
 
 /** Tabs the user left open, restored across reloads; validated, never trusted blindly. */
 function loadSessionTabs(): SessionTab[] {
@@ -159,6 +160,9 @@ export function AppShell({ appName }: { appName: string }) {
   const [selectedSession, setSelectedSession] = useState<SessionInfo | null>(null);
   // Sessions opened in tabs above the chat: every visited session joins, in
   // visit order; closing a tab only forgets it here, never deletes it.
+  // Off by default: browser tabs do the same job, and a hidden strip must not
+  // keep collecting sessions that would all appear once it is turned on.
+  const [sessionTabsVisible, setSessionTabsVisible] = useState(false);
   const [openSessionTabs, setOpenSessionTabs] = useState<SessionTab[]>(() => loadSessionTabs());
   useEffect(() => {
     try {
@@ -169,13 +173,13 @@ export function AppShell({ appName }: { appName: string }) {
   }, [openSessionTabs]);
   useEffect(() => {
     const id = selectedSession?.id;
-    if (!id) return;
+    if (!id || !sessionTabsVisible) return;
     const hostId = selectedSession?.hostId;
     setOpenSessionTabs((prev) => {
       if (prev.some((tab) => tab.id === id && (tab.hostId ?? "local") === (hostId ?? "local"))) return prev;
       return [...prev, { id, ...(hostId ? { hostId } : {}) }];
     });
-  }, [selectedSession?.id, selectedSession?.hostId]);
+  }, [selectedSession?.id, selectedSession?.hostId, sessionTabsVisible]);
   // The transient identity belongs to one intentional new chat, not one request attempt.
   const [newSessionCwd, setNewSessionCwd] = useState<string | null>(null);
   // Host of newSessionCwd; undefined is this machine. Every host-aware state
@@ -258,6 +262,7 @@ export function AppShell({ appName }: { appName: string }) {
       setProviderUsageVisible(window.localStorage.getItem(PROVIDER_USAGE_VISIBLE_STORAGE_KEY) !== "false");
       setScopeNativeSelectAll(window.localStorage.getItem(NATIVE_SELECT_ALL_STORAGE_KEY) === "true");
       setOpenUrlAutomatically(window.localStorage.getItem(OPEN_URL_AUTOMATICALLY_STORAGE_KEY) === "true");
+      setSessionTabsVisible(window.localStorage.getItem(SESSION_TABS_VISIBLE_STORAGE_KEY) === "true");
     } catch {
       // Keep the compact default when storage is unavailable.
     }
@@ -322,6 +327,14 @@ export function AppShell({ appName }: { appName: string }) {
     setOpenUrlAutomatically(enabled);
     try {
       window.localStorage.setItem(OPEN_URL_AUTOMATICALLY_STORAGE_KEY, String(enabled));
+    } catch {
+      // The preference still applies for this page load.
+    }
+  }, []);
+  const handleSessionTabsVisibleChange = useCallback((visible: boolean) => {
+    setSessionTabsVisible(visible);
+    try {
+      window.localStorage.setItem(SESSION_TABS_VISIBLE_STORAGE_KEY, String(visible));
     } catch {
       // The preference still applies for this page load.
     }
@@ -2382,6 +2395,8 @@ export function AppShell({ appName }: { appName: string }) {
             onScopeNativeSelectAllChange={handleScopeNativeSelectAllChange}
             openUrlAutomatically={openUrlAutomatically}
             onOpenUrlAutomaticallyChange={handleOpenUrlAutomaticallyChange}
+            sessionTabsVisible={sessionTabsVisible}
+            onSessionTabsVisibleChange={handleSessionTabsVisibleChange}
             cwd={activeCwd ?? selectedSession?.cwd ?? newSessionCwd}
             remoteHost={settingsHostId !== undefined}
             cluster={clusterSettings}
@@ -2792,7 +2807,7 @@ export function AppShell({ appName }: { appName: string }) {
         {/* Chat content: flex column so the chat fills only the space left
             below SessionTabs (h-full pushed the composer off-screen). */}
         <div style={{ flex: 1, minHeight: 0, overflow: "hidden", position: "relative", display: "flex", flexDirection: "column" }}>
-          {openSessionTabs.length > 0 && (
+          {sessionTabsVisible && openSessionTabs.length > 0 && (
             <SessionTabs
               tabs={openSessionTabs}
               selectedId={selectedSession?.id ?? null}
