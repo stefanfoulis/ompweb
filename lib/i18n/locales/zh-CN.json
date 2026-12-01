@@ -1590,6 +1590,8 @@
   "settingsConfig.expandThinkingByDefaultDesc": "每个思考块一出现就展开（包括流式输出过程中），并且不折叠进「过程详情」，无需逐条点击即可阅读推理内容。仍可手动折叠单个思考块。",
   "settingsConfig.openUrlAutomatically": "无需确认即可打开智能体链接",
   "settingsConfig.openUrlAutomaticallyDesc": "当前查看的会话中智能体打开的链接会立即在新标签页中打开。来自其他会话的链接始终会先询问。浏览器仍可能拦截弹出窗口。",
+  "settingsConfig.sessionTabsVisible": "在聊天上方显示会话标签",
+  "settingsConfig.sessionTabsVisibleDesc": "将打开的每个会话作为标签保留在聊天上方。保持关闭则改用浏览器标签：在侧边栏中按住 Ctrl/Cmd 点击会话，会在新的浏览器标签中打开。",
   "settingsConfig.scopeNativeSelectAll": "限制原生“全选”范围（实验性）",
   "settingsConfig.scopeNativeSelectAllDesc": "将浏览器或触控菜单产生的整页选择限制在当前消息、聊天或文件内。也可能缩小主动选择整页的范围。如果选择手柄或菜单出现异常，请关闭此选项。键盘快捷键不受影响。",
   "settingsConfig.completionSound": "完成提示音",

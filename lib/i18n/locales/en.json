@@ -1635,6 +1635,8 @@
   "settingsConfig.expandThinkingByDefaultDesc": "Open each thinking block as it appears, including while it streams, and keep it out of Process details so reasoning is readable without clicking every one. Collapsing a block by hand still works.",
   "settingsConfig.openUrlAutomatically": "Open agent links without asking",
   "settingsConfig.openUrlAutomaticallyDesc": "Links the agent opens from the session you are viewing open in a new tab right away. Links from other sessions always ask first. Your browser may still block pop-ups.",
+  "settingsConfig.sessionTabsVisible": "Show session tabs above the chat",
+  "settingsConfig.sessionTabsVisibleDesc": "Keep each session you open as a tab above the chat. Leave off to use browser tabs instead: Ctrl/Cmd-click a session in the sidebar opens it in a new browser tab.",
   "settingsConfig.scopeNativeSelectAll": "Scope native Select All (experimental)",
   "settingsConfig.scopeNativeSelectAllDesc": "Limit whole-page selections from browser or touch menus to the active message, chat, or file. May also narrow deliberate whole-page selections. Turn off if selection handles or menus misbehave. Keyboard shortcuts are unaffected.",
   "settingsConfig.completionSound": "Completion sound",

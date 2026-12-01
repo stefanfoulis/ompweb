@@ -1635,6 +1635,8 @@
   "settingsConfig.expandThinkingByDefaultDesc": "在每個思考區塊出現時即自動展開（包含串流輸出時），並將其保留在「處理程序詳細資料」之外，無需逐一按一下即可閱讀推論過程。仍可手動收合個別區塊。",
   "settingsConfig.openUrlAutomatically": "直接開啟代理連結而不詢問",
   "settingsConfig.openUrlAutomaticallyDesc": "代理從目前檢視的對話中所開啟的連結，會立即在分頁中開啟。來自其他對話的連結則一律會先詢問。瀏覽器仍可能會封鎖彈出式視窗。",
+  "settingsConfig.sessionTabsVisible": "在聊天上方顯示對話分頁",
+  "settingsConfig.sessionTabsVisibleDesc": "將開啟的每個對話以分頁形式保留在聊天上方。保持關閉則改用瀏覽器分頁：在側邊欄中按住 Ctrl/Cmd 點擊對話，會在新的瀏覽器分頁中開啟。",
   "settingsConfig.scopeNativeSelectAll": "限制原生全選範圍（實驗性）",
   "settingsConfig.scopeNativeSelectAllDesc": "將瀏覽器或觸控選單的整頁選取範圍限制在目前使用中的訊息、聊天或檔案。也可能限縮刻意的整頁選取。若選取控點或選單運作異常，請關閉此功能。鍵盤快速鍵不受影響。",
   "settingsConfig.completionSound": "完成音效",
