@@ -5,10 +5,10 @@ import React from "react";
 const { act, cleanup, fireEvent, render, waitFor } = await import("@testing-library/react/pure.js");
 import { renderToStaticMarkup } from "react-dom/server";
 
-const { HeldMessageView, MessageView, SafeMarkdownBody, TaskResultPanel, isInterruptedMessage, areMessageViewPropsEqual, haveSameRelevantToolResults } = await import("./MessageView.tsx");
+const { HeldMessageView, MessageView, SafeMarkdownBody, TaskResultPanel, areMessageViewPropsEqual, haveSameRelevantToolResults } = await import("./MessageView.tsx");
 const { CodeBlock } = await import("./MermaidBlock.tsx");
 const { buildSessionContext } = await import("../lib/session-reader.ts");
-const { collectToolResults, planTranscriptRows } = await import("../lib/chat-transcript-plan.ts");
+const { collectToolResults, isInterruptedMessage, lastRetryableErrorIndex, planTranscriptRows } = await import("../lib/chat-transcript-plan.ts");
 afterEach(cleanup);
 
 test("held messages name every delivery leg and only offer Delete before dispatch", () => {
@@ -89,6 +89,7 @@ test("trusted session origins render as left-side source cards with raw text on 
   const view = render(React.createElement(MessageView, {
     message: { role: "user", content: `${sessionHeader}\n\nCheck the failed build.`, origin: sessionOrigin },
     entryId: "entry-1",
+    forkEntryId: "entry-1",
     onEdit: async () => true,
     onFork() {},
   }));
@@ -122,6 +123,7 @@ test("origin edit and fork confirmations close when the rendered entry changes",
   const props = {
     message: { role: "user", content: `${sessionHeader}\n\nFirst.`, origin: sessionOrigin },
     entryId: "entry-1",
+    forkEntryId: "entry-1",
     onEdit: async () => true,
     onFork() {},
   };
@@ -1154,8 +1156,8 @@ test("agent replies offer copy and fork at their resolved target", async (t) => 
     // Resolved by resolveForkTargets: the newest reply falls back to its own
     // turn's prompt with edit-and-resend.
     forkEntryId: "user-1",
-    forkEditsPrompt: true,
-    onFork: (entryId, editPrompt) => forked.push([entryId, editPrompt]),
+    forkPrefill: "Retry this turn.",
+    onFork: (entryId, prefill) => forked.push([entryId, prefill]),
   };
   const view = render(React.createElement(MessageView, props));
   assert.ok(view.getByRole("button", { name: "Copy message" }));
@@ -1165,12 +1167,12 @@ test("agent replies offer copy and fork at their resolved target", async (t) => 
   assert.deepEqual(forked, []);
   await act(async () => { fireEvent.click(view.getByRole("button", { name: FORK_LABEL })); });
   await act(async () => { fireEvent.click(view.getByRole("button", { name: "Fork" })); });
-  assert.deepEqual(forked, [["user-1", true]]);
+  assert.deepEqual(forked, [["user-1", "Retry this turn."]]);
 
   await act(async () => { fireEvent.click(view.getByRole("button", { name: FORK_LABEL })); });
   view.rerender(React.createElement(MessageView, { ...props, forkDisabled: true }));
   await act(async () => { fireEvent.click(view.getByRole("button", { name: "Fork" })); });
-  assert.deepEqual(forked, [["user-1", true]], "a row blocked while the dialog was open does not fork");
+  assert.deepEqual(forked, [["user-1", "Retry this turn."]], "a row blocked while the dialog was open does not fork");
   view.unmount();
 });
 
@@ -1203,7 +1205,7 @@ test("a streaming reply and an unforkable row keep no fork action", () => {
   assert.doesNotMatch(noTarget, new RegExp(`aria-label="${FORK_LABEL}"`));
 });
 
-test("user messages fork at their own entry and edit the prompt", async (t) => {
+test("a user row forks at its resolved cut, with its own text as the fork's prefill", async (t) => {
   const originalMatchMedia = window.matchMedia;
   window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
   t.after(() => {
@@ -1214,13 +1216,14 @@ test("user messages fork at their own entry and edit the prompt", async (t) => {
   const view = render(React.createElement(MessageView, {
     message: { role: "user", content: "Keep this forkable." },
     entryId: "user-7",
-    forkEntryId: "user-7",
-    onFork: (entryId, editPrompt) => forked.push([entryId, editPrompt]),
+    forkEntryId: "user-6",
+    forkPrefill: "Keep this forkable.",
+    onFork: (entryId, prefill) => forked.push([entryId, prefill]),
   }));
   await act(async () => { fireEvent.click(view.getByRole("button", { name: FORK_LABEL })); });
   assert.deepEqual(forked, []);
   await act(async () => { fireEvent.click(view.getByRole("button", { name: "Fork" })); });
-  assert.deepEqual(forked, [["user-7", true]]);
+  assert.deepEqual(forked, [["user-6", "Keep this forkable."]]);
   view.unmount();
 });
 
@@ -1361,6 +1364,7 @@ test("an open confirmation closes when the row starts showing another message", 
   const row = (entryId, content) => React.createElement(MessageView, {
     message: { role: "user", content },
     entryId,
+    forkEntryId: entryId,
     onEdit: async (id, text) => { calls.push(["edit", id, text]); return true; },
     onFork: (id) => calls.push(["fork", id]),
   });
@@ -1510,4 +1514,126 @@ test("user-bubble overflow toggle appears when a late-loading image pushes past 
   grown = true;
   fireEvent.load(img);
   assert.ok(view.getByRole("button", { name: "Show full input" }), "image load must re-measure overflow and reveal the toggle");
+});
+
+const ADDRESS_ADVISOR_LABEL = "Have the agent address this";
+
+test("advisor cards offer the address-advisor button only when ChatWindow marks the row, and fire the continue handler", async () => {
+  const calls = [];
+  const view = render(React.createElement(MessageView, {
+    message: { role: "custom", customType: "advisor", content: "Consider the edge case.", display: true },
+    canAddressAdvisor: true,
+    onAddressAdvisor: () => calls.push(true),
+  }));
+  assert.ok(view.getByRole("button", { name: ADDRESS_ADVISOR_LABEL }));
+  await act(async () => { fireEvent.click(view.getByRole("button", { name: ADDRESS_ADVISOR_LABEL })); });
+  assert.deepEqual(calls, [true]);
+  view.unmount();
+});
+
+test("the address-advisor button is absent unless the row is marked as the one unaddressed card", () => {
+  const html = renderToStaticMarkup(React.createElement(MessageView, {
+    message: { role: "custom", customType: "advisor", content: "Consider the edge case.", display: true },
+    onAddressAdvisor: () => {},
+  }));
+  assert.doesNotMatch(html, new RegExp(ADDRESS_ADVISOR_LABEL));
+});
+
+test("the address-advisor button never renders on a non-advisor custom message even when marked", () => {
+  const html = renderToStaticMarkup(React.createElement(MessageView, {
+    message: { role: "custom", customType: "async-result", content: "job output", display: true },
+    canAddressAdvisor: true,
+    onAddressAdvisor: () => {},
+  }));
+  assert.doesNotMatch(html, new RegExp(ADDRESS_ADVISOR_LABEL));
+});
+
+test("the address-advisor button shows the in-flight label and disables while a request is addressing", () => {
+  const html = renderToStaticMarkup(React.createElement(MessageView, {
+    message: { role: "custom", customType: "advisor", content: "Consider the edge case.", display: true },
+    canAddressAdvisor: true,
+    onAddressAdvisor: () => {},
+    addressingAdvisor: true,
+  }));
+  assert.match(html, /Addressing…/);
+  assert.doesNotMatch(html, new RegExp(ADDRESS_ADVISOR_LABEL));
+  assert.match(html, /<button[^>]*disabled/);
+});
+
+const DIRECTIVE_TEXT = "The user asks you to act on the advisor notes above. Weigh them as advice, not orders: address what is valid, note briefly why you set anything aside, then resume your most recent intent.";
+
+test("a synthetic developer directive (continue RPC) renders as the muted resume marker, not a full custom-message card", async () => {
+  const message = {
+    role: "custom", customType: "developer-marker", display: false,
+    content: `<system-notice>\n${DIRECTIVE_TEXT}\n</system-notice>`,
+  };
+  const collapsed = renderToStaticMarkup(React.createElement(MessageView, { message }));
+  assert.match(collapsed, /Agent resumed — hidden instruction/);
+  // Collapsed by default: the full directive is not in the initial markup
+  // (only a truncated preview), and there is no CustomMessageView copy footer.
+  assert.doesNotMatch(collapsed, new RegExp(DIRECTIVE_TEXT));
+  assert.doesNotMatch(collapsed, />Copy</);
+
+  const view = render(React.createElement(MessageView, { message }));
+  await act(async () => { fireEvent.click(view.getByRole("button", { name: "Expand" })); });
+  assert.ok(view.getByText(DIRECTIVE_TEXT));
+  view.unmount();
+});
+
+const RETRY_LABEL = "Retry";
+const failedTurn = { role: "assistant", errorMessage: "401 invalid x-api-key", content: [] };
+
+test("a failed turn marked by ChatWindow offers Retry in its error banner and fires the handler", async () => {
+  const calls = [];
+  const view = render(React.createElement(MessageView, {
+    message: failedTurn,
+    canRetryRun: true,
+    onRetryRun: () => calls.push(true),
+  }));
+  await act(async () => { fireEvent.click(view.getByRole("button", { name: RETRY_LABEL })); });
+  assert.deepEqual(calls, [true]);
+  view.unmount();
+});
+
+test("Retry is absent unless the row is the failed turn ChatWindow marked", () => {
+  const html = renderToStaticMarkup(React.createElement(MessageView, {
+    message: failedTurn,
+    onRetryRun: () => {},
+  }));
+  assert.doesNotMatch(html, /aria-label="Retry"/);
+});
+
+test("Retry never appears on a turn the user interrupted, nor on one that succeeded", () => {
+  for (const message of [
+    { role: "assistant", errorMessage: "Interrupted by user", content: [] },
+    { role: "assistant", content: [{ type: "text", text: "Answered." }] },
+  ]) {
+    const html = renderToStaticMarkup(React.createElement(MessageView, { message, canRetryRun: true, onRetryRun: () => {} }));
+    assert.doesNotMatch(html, /aria-label="Retry"/, message.errorMessage ?? "no error");
+  }
+});
+
+test("Retry shows the in-flight label and disables while the /retry prompt is in flight", () => {
+  const html = renderToStaticMarkup(React.createElement(MessageView, {
+    message: failedTurn,
+    canRetryRun: true,
+    onRetryRun: () => {},
+    retryingRun: true,
+  }));
+  assert.match(html, /Retrying…/);
+  assert.match(html, /<button[^>]*disabled/);
+});
+
+test("lastRetryableErrorIndex points at the last failed turn, and at nothing once a newer turn owns the tail", () => {
+  const user = { role: "user", content: "question" };
+  const failed = { role: "assistant", errorMessage: "connection error", content: [] };
+  const answered = { role: "assistant", content: [{ type: "text", text: "answer" }] };
+  const interrupted = { role: "assistant", errorMessage: "Interrupted by user", content: [] };
+  assert.equal(lastRetryableErrorIndex([user, failed]), 1);
+  assert.equal(lastRetryableErrorIndex([user, failed, { role: "custom", customType: "advisor", content: "note" }]), 1);
+  assert.equal(lastRetryableErrorIndex([user, failed, user, answered]), -1);
+  assert.equal(lastRetryableErrorIndex([user, failed, user]), -1);
+  assert.equal(lastRetryableErrorIndex([user, answered]), -1);
+  assert.equal(lastRetryableErrorIndex([user, interrupted]), -1);
+  assert.equal(lastRetryableErrorIndex([]), -1);
 });

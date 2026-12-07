@@ -1,11 +1,11 @@
 "use client";
 import { sendAgentCommand } from "@/lib/agent-client";
 import { registerAbortHandler } from "@/hooks/useKeyboardShortcuts";
-import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode, type Ref } from "react";
 import { ArrowDown, ChevronDown, ChevronUp, Paperclip, Square } from "lucide-react";
 import type { AgentMessage, AssistantMessage, SessionInfo, SessionTreeNode, ToolResultMessage, UiCustomFrame } from "@/lib/types";
 import { translate, useI18n } from "@/lib/i18n";
-import { collectToolResults, isGroupAnchor, planTranscriptRows, type TranscriptRow } from "@/lib/chat-transcript-plan";
+import { collectToolResults, isGroupAnchor, lastRetryableErrorIndex, lastUnaddressedAdvisorIndex, planTranscriptRows, type TranscriptRow } from "@/lib/chat-transcript-plan";
 import { isReplyBlock } from "@/lib/message-display";
 import { resolveForkTargets } from "@/lib/chat-fork";
 import { renderTranscriptGroupRow, type RenderMessage } from "./ChatWindow-transcript-group-row";
@@ -29,6 +29,8 @@ import { GithubRepoContext } from "@/lib/github-refs";
 import { useDragDrop } from "@/hooks/useDragDrop";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useModalDialog } from "@/hooks/useModalDialog";
+import { useTabStatusIcon } from "@/hooks/useTabStatusIcon";
+import { deriveTabStatus, doneUnseenReducer, lastMessageErrored } from "@/lib/tab-status";
 import type { SessionStatsInfo, GenerationSpeedInfo } from "@/lib/pi-types";
 import type { ProviderUsageContext } from "@/lib/provider-usage-types";
 import { normalizeCustomPanelLines, parseAnsiLine } from "@/lib/ansi";
@@ -96,6 +98,8 @@ interface Props {
   /** Handles the open_url host tool; returns the result text for the agent. */
   onOpenUrl?: (url: string) => string;
   onGenerationSpeedChange?: (speed: GenerationSpeedInfo | null) => void;
+  /** A pending open_url (incl. OAuth/login) confirmation exists for this session; drives the tab favicon's "waiting" dot. */
+  openUrlPending?: boolean;
   /** Open Settings → API Keys & Providers (from the model picker). */
   onOpenProviders?: () => void;
   /** The sidebar search query: its hits are highlighted ("" for none). */
@@ -233,11 +237,21 @@ interface CommittedTranscriptProps {
   isNew: boolean;
   forkingEntryId: string | null;
   editingEntryId: string | null;
-  handleFork: (entryId: string, editPrompt: boolean) => void;
+  handleFork: (entryId: string, prefill?: string) => void;
   handleEdit: (entryId: string, content: string) => Promise<boolean>;
   modelNames: Record<string, string>;
   messageCwd: string | undefined;
   onOpenFile?: (filePath: string) => void;
+  /** Handler for the advisor card's "Have the agent address this" button
+   *  (continue RPC, reason "advisor"); undefined hides the button entirely. */
+  onAddressAdvisor?: () => void;
+  /** True while a request started by onAddressAdvisor is in flight. */
+  addressingAdvisor?: boolean;
+  /** Handler for the failed-turn banner's "Retry" button (omp's `/retry`);
+   *  undefined hides the button entirely. */
+  onRetryRun?: () => void;
+  /** True while the `/retry` prompt started by onRetryRun is in flight. */
+  retryingRun?: boolean;
   sessionId: string | undefined;
   toolCallsDefaultCollapsed: boolean;
   /** Fold a running turn's tool calls; off restores the flat live tail. */
@@ -262,15 +276,28 @@ interface CommittedTranscriptProps {
  * change `streamingMessage`, rendered separately) do not re-run the O(history)
  * grouping/splitting work at display-frame cadence.
  */
-const CommittedTranscript = memo(function CommittedTranscript({
+export const CommittedTranscript = memo(function CommittedTranscript({
   messages, entryIds, conversationMeta, messageRefs, isStreaming, sessionBusy, isCompacting, externalRunActive, isNew, forkingEntryId, editingEntryId,
   handleFork, handleEdit, modelNames, messageCwd, onOpenFile, sessionId,
   toolCallsDefaultCollapsed, hideToolActivity, neverFoldActivity, showToolCallsUnfolded, expandThinkingByDefault, hideThinkingBlock, visibleCount, nearBottom, sentinelRef, handleLoadMoreClick,
+  onAddressAdvisor, addressingAdvisor, onRetryRun, retryingRun,
 }: CommittedTranscriptProps) {
   const { t } = useI18n();
   const { toolResultsMap, lastAnchorIdx, visibleRefIndexByMessage } = conversationMeta;
-  // omp's `branch` command accepts a user entry only; see lib/chat-fork.ts.
+  // Each row's inclusive cut point; see lib/chat-fork.ts.
   const forkTargets = useMemo(() => resolveForkTargets(messages, entryIds), [messages, entryIds]);
+  // The advisor-card button appears only on the single last advisor card
+  // still sitting unaddressed at the end of the transcript, and only while
+  // idle — a running/streaming turn means the agent is already acting (or
+  // about to), so address-again would race it.
+  const addressableAdvisorIdx = !sessionBusy && !isStreaming ? lastUnaddressedAdvisorIndex(messages) : -1;
+  // The failed-turn Retry button appears only on the transcript's last failed
+  // assistant message, and only while the session is idle and no history edit
+  // is pending: omp's `/retry` replaces that turn in place, so a run, a
+  // compaction or a fork/edit in flight would race it.
+  const retryableErrorIdx = !sessionBusy && !isStreaming && !isCompacting && !isNew && forkingEntryId === null && editingEntryId === null
+    ? lastRetryableErrorIndex(messages)
+    : -1;
 
   const attachVisibleRef = (idx: number, refIndex: number) => (el: HTMLDivElement | null) => {
     messageRefs.current[refIndex] = el;
@@ -296,10 +323,13 @@ const CommittedTranscript = memo(function CommittedTranscript({
     }
     if (options.showTimestamp !== undefined) showTimestamp = options.showTimestamp;
     const forkTarget = forkTargets[idx];
-    // Assistant rows fork from reply text or a visible error, not from each thinking/tool step:
-    // every row of a turn forks at the same prompt, so the extra buttons were only clutter.
+    // Assistant rows fork from reply text or a visible error, not from each
+    // thinking/tool step: a fork at one of those cuts mid-turn, and a button
+    // on every step was only clutter.
     const forkableRow = msg.role !== "assistant" || !!msg.errorMessage?.trim() || (Array.isArray(msg.content) && msg.content.some(isReplyBlock));
-    const canOfferFork = !sessionBusy && !isNew && !!forkTarget && forkableRow;
+    // A fork spawns its own omp on a copy of the session file, so it is
+    // offered during a run too; only a row omp cannot cut at has no target.
+    const canOfferFork = !isNew && !!forkTarget && forkableRow;
     const canOfferEdit = !sessionBusy && !isCompacting && !isNew && msg.role === "user" && !msg.branchSummary && !!entryIds[idx];
     const historyMutationPending = forkingEntryId !== null || editingEntryId !== null;
     const view = (
@@ -312,10 +342,16 @@ const CommittedTranscript = memo(function CommittedTranscript({
         onOpenFile={onOpenFile}
         entryId={entryIds[idx]}
         forkEntryId={forkTarget?.entryId}
-        forkEditsPrompt={forkTarget?.editPrompt}
+        forkPrefill={forkTarget?.prefill}
         onFork={canOfferFork ? handleFork : undefined}
         forking={forkingEntryId === forkTarget?.entryId}
         forkDisabled={historyMutationPending}
+        canAddressAdvisor={idx === addressableAdvisorIdx}
+        onAddressAdvisor={onAddressAdvisor}
+        addressingAdvisor={addressingAdvisor}
+        canRetryRun={idx === retryableErrorIdx}
+        onRetryRun={onRetryRun}
+        retryingRun={retryingRun}
         onEdit={canOfferEdit ? handleEdit : undefined}
         editing={editingEntryId === entryIds[idx]}
         editDisabled={historyMutationPending}
@@ -383,7 +419,7 @@ const CommittedTranscript = memo(function CommittedTranscript({
       rendered.push(renderMessage(row.index));
       continue;
     }
-    rendered.push(...renderTranscriptGroupRow(row, { messages, renderMessage, flat: rendersFlat(row), messageRefs, visibleRefIndexByMessage }));
+    rendered.push(...renderTranscriptGroupRow(row, { messages, renderMessage, flat: rendersFlat(row), messageRefs, visibleRefIndexByMessage, toolResultsMap }));
   }
   return (
     <>
@@ -402,7 +438,7 @@ const CommittedTranscript = memo(function CommittedTranscript({
   );
 });
 
-export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSubagentsChange, newSessionCwd, newSessionHostId, newSessionCreationId, newSessionPoolId, newSessionProjectId, newSessionInitialization, onNewSessionInitialization, hostStatus: channelHostStatus, hostLabel, newSessionWorkspace, toolCallsDefaultCollapsed = true, hideToolActivity = true, neverFoldActivity = false, showToolCallsUnfolded = false, expandThinkingByDefault = false, hideThinkingBlock = false, advisorDefault = false, onAgentEnd, onSessionCreated, onSessionForked, onSessionMoved, modelsRefreshKey, chatInputRef, sessionInfoContainer, onBranchDataChange, onSystemPromptChange, onSystemPromptLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onProviderUsageContextChange, onGenerationSpeedChange, onOpenFile: onOpenWorkspaceFile, onOpenUrl, onOpenProviders, searchQuery = "", searchTarget = null, onSearchTargetHandled }: Props) {
+export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSubagentsChange, newSessionCwd, newSessionHostId, newSessionCreationId, newSessionPoolId, newSessionProjectId, newSessionInitialization, onNewSessionInitialization, hostStatus: channelHostStatus, hostLabel, newSessionWorkspace, toolCallsDefaultCollapsed = true, hideToolActivity = true, neverFoldActivity = false, showToolCallsUnfolded = false, expandThinkingByDefault = false, hideThinkingBlock = false, advisorDefault = false, onAgentEnd, onSessionCreated, onSessionForked, onSessionMoved, modelsRefreshKey, chatInputRef, sessionInfoContainer, onBranchDataChange, onSystemPromptChange, onSystemPromptLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onProviderUsageContextChange, onGenerationSpeedChange, onOpenFile: onOpenWorkspaceFile, onOpenUrl, openUrlPending, onOpenProviders, searchQuery = "", searchTarget = null, onSearchTargetHandled }: Props) {
   const { t, tn } = useI18n();
   const fileSource = useMemo<WorkspaceFileSource>(() => ({
     hostId: session?.hostId ?? newSessionHostId ?? "local",
@@ -426,6 +462,25 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
     onSessionMoved(oldId, newId);
   }, [composerRef, onSessionMoved]);
 
+  // Tracks a run that finished while this tab was hidden or unfocused, for
+  // the favicon's "done" dot (cleared once the tab is seen again, or the
+  // open session changes).
+  const [doneUnseen, dispatchDoneUnseen] = useReducer(doneUnseenReducer, false);
+  useEffect(() => {
+    dispatchDoneUnseen({ type: "session_change" });
+  }, [session?.id]);
+  useEffect(() => {
+    const markSeen = () => {
+      if (!document.hidden && document.hasFocus()) dispatchDoneUnseen({ type: "visible_and_focused" });
+    };
+    document.addEventListener("visibilitychange", markSeen);
+    window.addEventListener("focus", markSeen);
+    return () => {
+      document.removeEventListener("visibilitychange", markSeen);
+      window.removeEventListener("focus", markSeen);
+    };
+  }, []);
+
   // Wrap onAgentEnd to play the completion sound. This is more reliable than
   // wrapping handleAgentEventRef because useAgentSession overwrites that ref
   // on every render (it syncs the latest callback), which would blow away an
@@ -446,6 +501,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
   const wrappedOnAgentEnd = useCallback(() => {
     playDoneSoundRef.current();
     if (ttsRef.current.autoPlayEnabled) autoplayPendingRef.current = true;
+    dispatchDoneUnseen({ type: "run_ended", hidden: document.hidden, focused: document.hasFocus() });
     onAgentEnd?.();
   }, [onAgentEnd]);
 
@@ -457,7 +513,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
     liveModelMeta,
     retryInfo, contextUsage, forkingEntryId, editingEntryId,
     isCompacting, compactResult, tokensPerSecond, displayModel: displayModelValue, sessionStats,
-    slashCommands, slashCommandsLoading, queuedMessages, advisorActive, advisorEnabled, handleAdvisorChange,
+    slashCommands, slashCommandsLoading, queuedMessages, advisorActive, advisorEnabled, handleAdvisorChange, addressingAdvisor, handleAddressAdvisor, retryingRun, handleRetryRun,
     notices, dismissNotice, extensionDialog, extensionCustomUi, extensionStatuses, extensionWidgets, respondToExtensionUi, sendExtensionCustomInput,
     isAutoModelSelection,
     agentPhase, activeGoal, activePlan,
@@ -489,6 +545,17 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
     if (speech) ttsRef.current.speak(speech.id, speech.text);
   }, [messages, entryIds, streamState, agentRunning]);
   const sessionBusy = agentRunning || bashRunning;
+  const lastRunErrored = useMemo(() => lastMessageErrored(messages), [messages]);
+  const tabStatus = useMemo(() => deriveTabStatus({
+    extensionDialogPending: extensionDialog !== null,
+    openUrlPending: !!openUrlPending,
+    errored: lastRunErrored,
+    agentRunning,
+    bashRunning,
+    activeSubagentCount,
+    doneUnseen,
+  }), [extensionDialog, openUrlPending, lastRunErrored, agentRunning, bashRunning, activeSubagentCount, doneUnseen]);
+  useTabStatusIcon(tabStatus);
   const modelCapacity = useMemo(() => {
     if (!displayModelValue) return null;
     const model = modelList.find((entry) => entry.provider === displayModelValue.provider && entry.id === displayModelValue.modelId);
@@ -1366,6 +1433,10 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, onSu
               modelNames={modelNames}
               messageCwd={messageCwd}
               onOpenFile={onOpenFile}
+              onAddressAdvisor={handleAddressAdvisor}
+              addressingAdvisor={addressingAdvisor}
+              onRetryRun={handleRetryRun}
+              retryingRun={retryingRun}
               sessionId={session?.id ?? sessionIdRef.current ?? undefined}
               toolCallsDefaultCollapsed={toolCallsDefaultCollapsed}
               hideToolActivity={hideToolActivity}

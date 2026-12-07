@@ -6,6 +6,7 @@ import type {
   BashExecutionMessage,
   ExitedRpcSession,
   CustomMessage,
+  DeveloperMessage,
   ExtensionStatusItem,
   ExtensionWidgetItem,
   OutboxEntry,
@@ -21,6 +22,7 @@ import type {
   UserMessage,
 } from "@/lib/types";
 import { normalizeToolCalls } from "@/lib/normalize";
+import { DEVELOPER_MARKER_CUSTOM_TYPE } from "@/lib/message-display";
 import { hasHoldableAssistantContent, hasVisibleAssistantContent } from "@/lib/assistant-response";
 import type { ThinkingModelMeta } from "@/lib/thinking-levels";
 import { HostOfflineError, TransportLostError, getOutboxScope, rememberOutboxScope, sendAgentCommand, setSessionAdvisorSpawn } from "@/lib/agent-client";
@@ -160,6 +162,8 @@ export interface PromptSendOptions {
 const MAX_HANDLED_EDIT_HISTORY_MARKERS = 64;
 // A running-channel lookup that failed is retried after 1 s, 2 s and 4 s, then waits for the next frame.
 const RUNNING_LOOKUP_RETRIES = 3;
+/** omp's builtin command that re-runs the last failed turn in place. */
+const RETRY_COMMAND = "/retry";
 
 /** Read the error carried by OMP's assistant/error frames without rendering
  * arbitrary payloads as [object Object]. OMP normally puts provider failures
@@ -223,6 +227,23 @@ function currentRunAssistant(context: SessionData["context"], previousEntryIds: 
     }
   }
   return null;
+}
+
+/**
+ * Boundary for a run that re-runs the transcript's last turn in place (omp's `/retry`) instead of adding one.
+ *
+ * A run's answer is recognised by `currentRunAssistant`: the last user message must be NEW relative to the
+ * boundary. An in-place rerun writes no user message, so the persisted boundary (which already contains that user
+ * entry) would leave the replaced assistant message unrecognised, and its error would be reported as a notice on
+ * top of the error banner the message already renders. Cutting the boundary just before the last user entry makes
+ * the re-run turn this run's turn, which is what omp does to it.
+ */
+function boundaryBeforeLastTurn(entryIds: string[], context: SessionData["context"] | null): string[] {
+  if (!context) return entryIds;
+  const userIndex = context.messages.findLastIndex((message) => message.role === "user");
+  const lastUserEntryId = userIndex >= 0 ? context.entryIds[userIndex] : undefined;
+  const cut = lastUserEntryId ? entryIds.indexOf(lastUserEntryId) : -1;
+  return cut < 0 ? entryIds : entryIds.slice(0, cut);
 }
 
 export interface UseAgentSessionOptions {
@@ -651,6 +672,19 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   // must survive the global default arriving late; the load effect below
   // only applies the default while this is false.
   const advisorTouchedForNewRef = useRef(false);
+  /** True while a `continue`/advisor command from handleAddressAdvisor is
+   *  in flight — drives the advisor card's button label/disabled state only
+   *  (sessionBusy already covers hiding it once the resumed run starts). */
+  const [addressingAdvisor, setAddressingAdvisor] = useState(false);
+  /** True while the `/retry` prompt from handleRetryRun is in flight — drives
+   *  the failed turn's Retry button label/disabled state only (sessionBusy
+   *  already covers hiding it once the retried run starts). */
+  const [retryingRun, setRetryingRun] = useState(false);
+  const retryingRunRef = useRef(false);
+  /** Set between a `/retry` dispatch and the first command_output of that
+   *  prompt: omp announces the retry on that channel, and the run it starts is
+   *  the feedback, so the announcement would only be noise. */
+  const retryEchoPendingRef = useRef(false);
   const activeSubagentCount = subagents.filter((subagent) => subagent.source !== "history" && subagent.status === "started").length;
 
   const eventSourceRef = useRef<EventStream | null>(null);
@@ -2975,6 +3009,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       }
       case "command_output": {
         const text = (event.text as string | undefined)?.trim() ?? "";
+        // A `/retry` dispatch claims this one line: "Retrying the last failed turn." says nothing the run starting
+        // right after it does not. Anything else omp answers (notably "Nothing to retry.") is the only feedback
+        // there is, so it must still reach the user.
+        const retryEcho = retryEchoPendingRef.current && /^retrying the last failed turn/i.test(text);
+        retryEchoPendingRef.current = false;
+        if (retryEcho) break;
         if (/^xd:\/\/:\s*mounted\s+mcp__/i.test(text)) toast.info("MCP tools updated", text, { clamp: true });
         else if (text) {
           addNotice({ type: "info", message: text });
@@ -3059,16 +3099,33 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         // (e.g. SSE data buffered while the tab was frozen, flushed after
         // reconcile) — they would resurrect a ghost streaming bubble.
         if (!agentRunningRef.current || catchUp.view().leafId) break;
-        const msg = event.message as Partial<AgentMessage> | undefined;
-        const messageError = readAgentError(msg);
+        const raw = event.message as Partial<AgentMessage> | undefined;
+        const messageError = readAgentError(raw);
         if (messageError) {
           lastRunErrorRef.current = messageError;
-          runErrorAssistantRef.current = msg?.role === "assistant" && msg.errorMessage?.trim() === messageError
-            && msg.timestamp !== undefined ? { error: messageError, timestamp: msg.timestamp } : null;
+          runErrorAssistantRef.current = raw?.role === "assistant" && raw.errorMessage?.trim() === messageError
+            && raw.timestamp !== undefined ? { error: messageError, timestamp: raw.timestamp } : null;
         }
-        if (msg?.role === "user") {
+        if (raw?.role === "user") {
           break;
         }
+        // omp's `continue` RPC resumes the agent via a hidden role:"developer"
+        // message carrying `synthetic`/`userInitiated` flags the wire frame
+        // adds but lib/types.ts's DeveloperMessage (mirrored from the on-disk
+        // format) does not declare. MessageView has no case for role
+        // "developer", so without converting it here it would be silently
+        // dropped from the live streaming bubble (session-reader.ts already
+        // converts the persisted entry the same way — DEVELOPER_MARKER_CUSTOM_TYPE).
+        const developerRaw = raw?.role === "developer" ? (raw as DeveloperMessage & { synthetic?: boolean }) : null;
+        const msg: Partial<AgentMessage> | undefined = developerRaw?.synthetic === true
+          ? {
+              role: "custom",
+              customType: DEVELOPER_MARKER_CUSTOM_TYPE,
+              content: developerRaw.content,
+              display: false,
+              timestamp: developerRaw.timestamp,
+            }
+          : raw;
         if (msg?.role === "custom" && (msg as CustomMessage).customType === "advisor") {
           // The advisor review streams in mid-run: light the composer thunder
           // while it works, not only once its message completes. Functional
@@ -4152,10 +4209,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, [addNotice, catchUp, connectEvents, isNew, onSessionMoved, opts.chatInputRef, reloadActiveSessionHistory]);
 
-  // editPrompt: omp's `branch` drops the chosen user prompt from the fork and
-  // returns its text — put it in the fork's composer (edit-and-resend).
-  const handleFork = useCallback(async (entryId: string, editPrompt: boolean) => {
-    if (bashRunningRef.current || agentRunningRef.current || forkInFlightRef.current || editInFlightRef.current) return;
+  // `prefill` is the text of the prompt the fork cuts away: the fork keeps the
+  // history before it and the composer offers the prompt for editing.
+  // No gate on the running agent — forking only reads this session's own
+  // file (fork_at), so its turn keeps going untouched; an Edit in progress is
+  // still waited out, since it is rewriting that same file.
+  const handleFork = useCallback(async (entryId: string, prefill?: string) => {
+    if (forkInFlightRef.current || editInFlightRef.current) return;
     const sid = sessionIdRef.current;
     if (!sid) return;
     forkInFlightRef.current = true;
@@ -4164,10 +4224,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       const result = await sendAgentCommand<{ cancelled?: boolean; newSessionId?: string; text?: string }>(sid, {
         type: "fork",
         entryId,
+        prefill,
       });
       const { cancelled, newSessionId, text } = result ?? {};
       if (!cancelled && newSessionId) {
-        if (editPrompt && text) setDraft(newSessionId, { value: text, images: [], files: [], promptOnly: true });
+        if (text) setDraft(newSessionId, { value: text, images: [], files: [], promptOnly: true });
         // The forked child keeps its spawn flags: carry the advisor choice to
         // the new id, or the toggle flips off on switch and the next prompt
         // respawns the fork without --advisor.
@@ -4184,12 +4245,14 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         onSessionForked?.(newSessionId);
       }
     } catch (e) {
-      console.error("Fork failed:", e);
+      // A fork that cannot start (e.g. an unknown entry) exits before it
+      // writes anything; the route forwards that message.
+      addNotice({ type: "error", message: e instanceof Error ? e.message : String(e) });
     } finally {
       forkInFlightRef.current = false;
       setForkingEntryId(null);
     }
-  }, [advisorEnabled, sessionToolPreset, onSessionForked]);
+  }, [addNotice, advisorEnabled, sessionToolPreset, onSessionForked]);
 
   const handleLeafChange = useCallback(async (leafId: string | null) => {
     if (bashRunningRef.current || agentRunningRef.current || editInFlightRef.current) return;
@@ -4724,6 +4787,124 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, [addNotice, holdMessage]);
 
+  /** Starts a turn the user never typed (the advisor `continue` directive, omp's `/retry`): no optimistic user
+   *  bubble, but otherwise handleSend's existing-session branch — same run-id bookkeeping reset, same optimistic
+   *  agentRunning before the network round-trip (so the UI reacts exactly like a normal prompt instead of waiting
+   *  on agent_start), same ensureEventsConnected (an idle session's SSE stream is not auto-connected — see the
+   *  mount effect above — so without this the turn's frames would arrive on a connection nobody opened) — minus
+   *  the pieces that only exist to render a typed prompt (buildOutgoingPrompt, the optimistic user bubble,
+   *  new-session bootstrapping).
+   *
+   *  `slashCommand` marks a builtin omp command, which may answer without running the agent at all: its optimistic
+   *  run then ends on the settlement poll, as a typed slash command's does. `replacesLastTurn` is for a command
+   *  that re-runs the transcript's last turn instead of adding one. `mapError` renames a refusal the user cannot
+   *  be expected to read. Returns false when the command never went out. */
+  const startHiddenRun = useCallback(async (
+    command: { type: string } & Record<string, unknown>,
+    { slashCommand = false, replacesLastTurn = false, mapError }: {
+      slashCommand?: boolean;
+      replacesLastTurn?: boolean;
+      mapError?: (message: string) => string;
+    } = {},
+  ): Promise<boolean> => {
+    const sid = sessionIdRef.current;
+    if (!sid || agentRunningRef.current || bashRunningRef.current || initialHydrationPendingRef.current) return false;
+
+    const promptRunId = promptRunIdRef.current + 1;
+    clearTerminalReconcileTimer();
+    promptDispatchPendingRef.current = true;
+    if (catchUp.view().leafId) catchUp.select({ leafId: null, includePreCompaction: catchUp.view().includePreCompaction });
+    else catchUp.invalidate();
+    eventCoalescer.reset();
+    promptRunIdRef.current = promptRunId;
+    runHadContentRef.current = false;
+    lastQuotaErrorRef.current = null;
+    lastRunErrorRef.current = null;
+    runErrorAssistantRef.current = null;
+    independentRunErrorRef.current = null;
+    runPreviousEntryIdsRef.current = null;
+    agentRunningRef.current = true;
+    slashCommandRunRef.current = slashCommand;
+    reconcileGuardRef.current?.reset();
+    clearLiveToolResults();
+    setAgentRunning(true);
+    setAgentPhase(slashCommand ? { kind: "running_command" } : { kind: "waiting_model" });
+    setAdvisorActiveAt(0);
+    dispatch({ type: "start" });
+    pendingScrollToUserRef.current = true;
+    completionScrollAllowedRef.current = true;
+    userScrollIntentUntilRef.current = 0;
+
+    try {
+      await sendAgentCommand(sid, { type: "get_state" });
+      await ensureEventsConnected(sid);
+      void refreshSubagentRoster(sid);
+      void registerHostTools(sid);
+      void registerHostUriSchemes(sid);
+      const previousEntryIds = await snapshotRunEntries(sid);
+      if (promptRunIdRef.current === promptRunId && sessionIdRef.current === sid) {
+        runPreviousEntryIdsRef.current = replacesLastTurn
+          ? boundaryBeforeLastTurn(previousEntryIds, catchUp.history())
+          : previousEntryIds;
+      }
+      await sendAgentCommand(sid, command);
+      if (promptRunIdRef.current === promptRunId) promptDispatchPendingRef.current = false;
+      if (slashCommand) void waitForPromptSettlement(sid, promptRunId);
+      return true;
+    } catch (e) {
+      if (promptRunIdRef.current !== promptRunId) return false;
+      promptDispatchPendingRef.current = false;
+      console.error(`Failed to run ${command.type}:`, e);
+      const message = e instanceof Error ? e.message : String(e);
+      addNotice({ type: "error", message: mapError ? mapError(message) : message });
+      agentRunningRef.current = false;
+      catchUp.invalidate();
+      eventCoalescer.reset();
+      setAgentRunning(false);
+      setAgentPhase(null);
+      clearLiveToolResults();
+      lastQuotaErrorRef.current = null;
+      lastRunErrorRef.current = null;
+      runErrorAssistantRef.current = null;
+      independentRunErrorRef.current = null;
+      dispatch({ type: "end" });
+      return false;
+    }
+  }, [addNotice, catchUp, eventCoalescer, ensureEventsConnected, refreshSubagentRoster, registerHostTools, registerHostUriSchemes, snapshotRunEntries, clearLiveToolResults, clearTerminalReconcileTimer, waitForPromptSettlement]);
+
+  /** Resumes the agent on the hidden `continue` directive so it acts on the advisor notes already visible in the
+   *  transcript. */
+  const handleAddressAdvisor = useCallback(async () => {
+    setAddressingAdvisor(true);
+    try {
+      await startHiddenRun({ type: "continue", reason: "advisor" }, {
+        mapError: (message) => /unknown command|unsupported command/i.test(message)
+          ? translate("messageView.advisorContinueUnsupported")
+          : message,
+      });
+    } finally {
+      setAddressingAdvisor(false);
+    }
+  }, [startHiddenRun]);
+
+  /** Runs omp's `/retry` on the last failed turn. omp replaces that turn in place and creates no user message, so
+   *  the command goes out as a prompt without an optimistic bubble — the prompt text is machinery, not something
+   *  the user said. */
+  const handleRetryRun = useCallback(async () => {
+    if (retryingRunRef.current) return;
+    retryingRunRef.current = true;
+    setRetryingRun(true);
+    retryEchoPendingRef.current = true;
+    try {
+      if (!await startHiddenRun({ type: "prompt", message: RETRY_COMMAND }, { slashCommand: true, replacesLastTurn: true })) {
+        retryEchoPendingRef.current = false;
+      }
+    } finally {
+      retryingRunRef.current = false;
+      setRetryingRun(false);
+    }
+  }, [startHiddenRun]);
+
   const handleAbortCompaction = useCallback(async () => {
     const sid = sessionIdRef.current;
     if (!sid) return;
@@ -5174,7 +5355,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     isCompacting, compactError, compactResult, tokensPerSecond, currentModel, displayModel, isAutoModelSelection: !displayModel, sessionStats, agentPhase,
     slashCommands, slashCommandsLoading, queuedMessages, hostStatus,
     notices: noticeState.visible, dismissNotice, extensionDialog, extensionCustomUi, extensionStatuses, extensionWidgets, respondToExtensionUi, sendExtensionCustomInput,
-    advisorActive: advisorActiveAt > 0, advisorEnabled, handleAdvisorChange,
+    advisorActive: advisorActiveAt > 0, advisorEnabled, handleAdvisorChange, addressingAdvisor, handleAddressAdvisor, retryingRun, handleRetryRun,
     subagents, subagentEvents, subagentTranscriptVersions, activeSubagentCount, currentTodoPhase, todoPhases,
     activeGoal, activePlan,
     isNew,

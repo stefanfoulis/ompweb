@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useState, useId, useRef, useEffect, useLayoutEffect, useMemo, useCallback, useContext, type ComponentProps } from "react";
-import { Copy, Check, GitFork, CornerUpLeft, ChevronRight, ChevronDown, Brain, EyeOff, CircleAlert, CircleSlash, Clock, LoaderCircle, FileText, Search, FileEdit, Terminal, CheckSquare, Bot, Code2, Globe, MessagesSquare, Wrench, Volume2, Square, Trash2, Paperclip, RotateCcw } from "lucide-react";
+import { Copy, Check, GitFork, CornerUpLeft, CornerDownLeft, ChevronRight, ChevronDown, Brain, EyeOff, CircleAlert, CircleSlash, Clock, LoaderCircle, FileText, Search, FileEdit, Terminal, CheckSquare, Bot, Code2, Globe, MessagesSquare, Wrench, Volume2, Square, Trash2, Paperclip, RotateCcw } from "lucide-react";
 import { MarkdownBody } from "./MarkdownBody";
 import { WorkspaceFileContext } from "@/lib/workspace-file-context";
 import { AgentLinkContext, agentLinkIds } from "../lib/agent-links";
@@ -10,8 +10,8 @@ import { useSpeechContext } from "@/hooks/useSpeechSynthesis";
 import { ClickableImage } from "./ImageLightbox";
 import { translate, useI18n, type Locale } from "@/lib/i18n";
 import { parseCompactionSummary } from "@/lib/compaction-summary";
-import { isEmptyThinkingBlock, isReplyBlock } from "@/lib/message-display";
-import { isPassiveToolContext } from "@/lib/chat-transcript-plan";
+import { DEVELOPER_MARKER_CUSTOM_TYPE, isEmptyThinkingBlock, isReplyBlock } from "@/lib/message-display";
+import { isInterruptedMessage, isPassiveToolContext } from "@/lib/chat-transcript-plan";
 import { Tooltip, Collapsible, CollapsibleTrigger } from "./ui/primitives";
 import { ConfirmDialog } from "./ui/field";
 import { useCopyFeedback } from "@/hooks/useCopyFeedback";
@@ -23,6 +23,7 @@ import { OriginMessageView } from "./OriginMessageView";
 import { SessionLink } from "./SessionLink";
 import { resolveSessionRef } from "@/lib/session-names";
 import type { SessionOriginRef } from "@/lib/message-origin";
+import { SvgWritePreviewPanel } from "./MessageView-svg-panel";
 import { isMessageOverflowing } from "@/lib/message-overflow";
 import { getResultDiff, PairedDiffResult, PairedResult } from "./MessageView-diff-view";
 import {
@@ -171,11 +172,11 @@ interface Props {
   cwd?: string;
   onOpenFile?: (filePath: string) => void;
   entryId?: string;
-  /** Branch point omp's `branch` command accepts for this message (a user entry; see lib/chat-fork.ts). */
+  /** Entry the fork of this row cuts at, inclusive (see lib/chat-fork.ts). */
   forkEntryId?: string;
-  /** Forking puts the branched prompt back into the composer (edit-and-resend). */
-  forkEditsPrompt?: boolean;
-  onFork?: (entryId: string, editPrompt: boolean) => void;
+  /** Prompt text the fork puts back into the composer (edit-and-resend). */
+  forkPrefill?: string;
+  onFork?: (entryId: string, prefill?: string) => void;
   forking?: boolean;
   forkDisabled?: boolean;
   onEdit?: (entryId: string, content: string) => Promise<boolean>;
@@ -193,6 +194,22 @@ interface Props {
   sourceBlockIndices?: number[];
   /** omp-reported output throughput (get_state.tokensPerSecond), live while streaming. */
   liveTokensPerSecond?: number | null;
+  /** True only for the one advisor card this should render the "Have the
+   *  agent address this" button on — ChatWindow computes the predicate
+   *  (lib/chat-transcript-plan.ts's lastUnaddressedAdvisorIndex) plus the
+   *  session-idle gate and passes it down per row, same pattern as onFork. */
+  canAddressAdvisor?: boolean;
+  onAddressAdvisor?: () => void;
+  /** True while a `continue` RPC triggered by this button is in flight. */
+  addressingAdvisor?: boolean;
+  /** True only for the one failed assistant message omp's `/retry` would
+   *  re-run — ChatWindow computes the predicate (lastRetryableErrorIndex)
+   *  plus the session-idle gate and passes it down per row, as for the
+   *  advisor button. */
+  canRetryRun?: boolean;
+  onRetryRun?: () => void;
+  /** True while the `/retry` prompt triggered by this button is in flight. */
+  retryingRun?: boolean;
 }
 
 function formatTime(ts: number | undefined, locale: Locale): string | null {
@@ -237,7 +254,7 @@ export function areMessageViewPropsEqual(prev: Props, next: Props): boolean {
     && Object.is(prev.onOpenFile, next.onOpenFile)
     && Object.is(prev.entryId, next.entryId)
     && Object.is(prev.forkEntryId, next.forkEntryId)
-    && Object.is(prev.forkEditsPrompt, next.forkEditsPrompt)
+    && Object.is(prev.forkPrefill, next.forkPrefill)
     && Object.is(prev.onFork, next.onFork)
     && Object.is(prev.forking, next.forking)
     && Object.is(prev.forkDisabled, next.forkDisabled)
@@ -251,17 +268,23 @@ export function areMessageViewPropsEqual(prev: Props, next: Props): boolean {
     && Object.is(prev.expandThinkingByDefault, next.expandThinkingByDefault)
     && Object.is(prev.hideThinking, next.hideThinking)
     && prev.sourceBlockIndices?.join() === next.sourceBlockIndices?.join()
+    && Object.is(prev.canAddressAdvisor, next.canAddressAdvisor)
+    && Object.is(prev.onAddressAdvisor, next.onAddressAdvisor)
+    && Object.is(prev.addressingAdvisor, next.addressingAdvisor)
+    && Object.is(prev.canRetryRun, next.canRetryRun)
+    && Object.is(prev.onRetryRun, next.onRetryRun)
+    && Object.is(prev.retryingRun, next.retryingRun)
     && (!prev.isStreaming || Object.is(prev.liveTokensPerSecond, next.liveTokensPerSecond));
 }
 
-export const MessageView = memo(function MessageView({ message, isStreaming, toolResults, modelNames, cwd, onOpenFile, entryId, forkEntryId, forkEditsPrompt, onFork, forking, forkDisabled, onEdit, editing, editDisabled, showTimestamp, prevTimestamp, sessionId, toolCallsDefaultCollapsed = true, expandThinkingByDefault = false, hideThinking = false, sourceBlockIndices, liveTokensPerSecond }: Props) {
+export const MessageView = memo(function MessageView({ message, isStreaming, toolResults, modelNames, cwd, onOpenFile, entryId, forkEntryId, forkPrefill, onFork, forking, forkDisabled, onEdit, editing, editDisabled, showTimestamp, prevTimestamp, sessionId, toolCallsDefaultCollapsed = true, expandThinkingByDefault = false, hideThinking = false, sourceBlockIndices, liveTokensPerSecond, canAddressAdvisor, onAddressAdvisor, addressingAdvisor, canRetryRun, onRetryRun, retryingRun }: Props) {
   if (message.role === "user") {
     const user = message as UserMessage;
-    if (user.origin) return <OriginMessageView message={user} cwd={cwd} onOpenFile={onOpenFile} sessionId={sessionId} entryId={entryId} onFork={onFork} forking={forking} forkDisabled={forkDisabled} onEdit={onEdit} editing={editing} editDisabled={editDisabled} />;
-    return <UserMessageView message={user} cwd={cwd} onOpenFile={onOpenFile} sessionId={sessionId} entryId={entryId} onFork={onFork} forking={forking} forkDisabled={forkDisabled} onEdit={onEdit} editing={editing} editDisabled={editDisabled} />;
+    if (user.origin) return <OriginMessageView message={user} cwd={cwd} onOpenFile={onOpenFile} sessionId={sessionId} entryId={entryId} forkEntryId={forkEntryId} forkPrefill={forkPrefill} onFork={onFork} forking={forking} forkDisabled={forkDisabled} onEdit={onEdit} editing={editing} editDisabled={editDisabled} />;
+    return <UserMessageView message={user} cwd={cwd} onOpenFile={onOpenFile} sessionId={sessionId} entryId={entryId} forkEntryId={forkEntryId} forkPrefill={forkPrefill} onFork={onFork} forking={forking} forkDisabled={forkDisabled} onEdit={onEdit} editing={editing} editDisabled={editDisabled} />;
   }
   if (message.role === "assistant") {
-    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} toolResults={toolResults} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} forkEntryId={forkEntryId} forkEditsPrompt={forkEditsPrompt} onFork={onFork} forking={forking} forkDisabled={forkDisabled} toolCallsDefaultCollapsed={toolCallsDefaultCollapsed} expandThinkingByDefault={expandThinkingByDefault} hideThinking={hideThinking} sourceBlockIndices={sourceBlockIndices} liveTokensPerSecond={liveTokensPerSecond} />;
+    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} toolResults={toolResults} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} forkEntryId={forkEntryId} forkPrefill={forkPrefill} onFork={onFork} forking={forking} forkDisabled={forkDisabled} toolCallsDefaultCollapsed={toolCallsDefaultCollapsed} expandThinkingByDefault={expandThinkingByDefault} hideThinking={hideThinking} sourceBlockIndices={sourceBlockIndices} liveTokensPerSecond={liveTokensPerSecond} canRetryRun={canRetryRun} onRetryRun={onRetryRun} retryingRun={retryingRun} />;
   }
   if (message.role === "toolResult") {
     // Rendered inline under its toolCall — skip standalone rendering if paired
@@ -278,7 +301,17 @@ export const MessageView = memo(function MessageView({ message, isStreaming, too
     if (custom.display === false) {
       return <HiddenExtensionView message={custom} cwd={cwd} onOpenFile={onOpenFile} sessionId={sessionId} />;
     }
-    return <CustomMessageView message={custom} cwd={cwd} onOpenFile={onOpenFile} sessionId={sessionId} />;
+    return (
+      <CustomMessageView
+        message={custom}
+        cwd={cwd}
+        onOpenFile={onOpenFile}
+        sessionId={sessionId}
+        canAddressAdvisor={canAddressAdvisor}
+        onAddressAdvisor={onAddressAdvisor}
+        addressingAdvisor={addressingAdvisor}
+      />
+    );
   }
   if (message.role === "bashExecution") {
     return <BashExecutionView message={message as BashExecutionMessage} sessionId={sessionId} entryId={entryId} />;
@@ -302,15 +335,15 @@ function imageBlockSrc(img: ImageContent): string {
 /**
  * "New session" (fork) action, shared by user and assistant messages.
  *
- * omp's `branch` command accepts a user-message entry only (an assistant entry
- * answers "Invalid entry ID for branching"), so `entryId` is the branch point
- * resolved by `resolveForkTargets` — for an assistant reply, the next user
- * prompt, so the reply stays in the fork's history.
+ * Forking starts a second omp on a copy of the history up to `entryId`
+ * (inclusive), so it works while the session is running. The row's cut point
+ * comes from `resolveForkTargets` — its own entry for an assistant reply, the
+ * preceding entry for a prompt, whose text comes back as `prefill`.
  */
-function ForkSessionButton({ entryId, editPrompt, onFork, forking, forkDisabled }: {
+function ForkSessionButton({ entryId, prefill, onFork, forking, forkDisabled }: {
   entryId: string;
-  editPrompt: boolean;
-  onFork: (entryId: string, editPrompt: boolean) => void;
+  prefill?: string;
+  onFork: (entryId: string, prefill?: string) => void;
   forking?: boolean;
   forkDisabled?: boolean;
 }) {
@@ -326,10 +359,11 @@ function ForkSessionButton({ entryId, editPrompt, onFork, forking, forkDisabled 
       open={confirming}
       onOpenChange={(open) => { setConfirmingId(open ? entryId : null); }}
       title={t("messageView.forkConfirmTitle")}
-      description={t(editPrompt ? "messageView.forkConfirmEditBody" : "messageView.forkConfirmBody")}
+      // A prefill is a prompt row's text, so only then does the fork edit-and-resend.
+      description={t(prefill === undefined ? "messageView.forkConfirmBody" : "messageView.forkConfirmEditBody")}
       confirmLabel={t("messageView.newSession")}
       cancelLabel={t("chatInput.cancel")}
-      onConfirm={() => { setConfirmingId(null); if (!blocked) onFork(entryId, editPrompt); }}
+      onConfirm={() => { setConfirmingId(null); if (!blocked) onFork(entryId, prefill); }}
     />
     <Tooltip content={forking ? t("messageView.creatingSession") : t("messageView.newSessionTitle")}>
       <button
@@ -357,13 +391,95 @@ function ForkSessionButton({ entryId, editPrompt, onFork, forking, forkDisabled 
     </>
   );
 }
-function UserMessageView({ message, cwd, onOpenFile, sessionId, entryId, onFork, forking, forkDisabled, onEdit, editing, editDisabled }: {
+
+/**
+ * Resumes the agent on the hidden `continue` RPC directive so it acts on the
+ * advisor notes above. ChatWindow only passes a truthy `onAddressAdvisor` to
+ * the one advisor card this should render on (lastUnaddressedAdvisorIndex +
+ * session-idle), so the card itself just renders when asked.
+ */
+function AddressAdvisorButton({ onAddressAdvisor, addressing }: {
+  onAddressAdvisor: () => void;
+  addressing?: boolean;
+}) {
+  const { t } = useI18n();
+  const label = addressing ? t("messageView.advisorAddressing") : t("messageView.advisorAddressButton");
+  return (
+    <Tooltip content={t("messageView.advisorAddressTooltip")}>
+      <button
+        onClick={onAddressAdvisor}
+        disabled={addressing}
+        aria-label={label}
+        style={{
+          display: "flex", alignItems: "center", gap: 4,
+          padding: "3px 8px", height: 24, minHeight: 24,
+          background: "none", border: "none",
+          borderRadius: 5,
+          color: addressing ? "var(--accent)" : "var(--text-dim)",
+          cursor: addressing ? "not-allowed" : "pointer",
+          fontSize: 11, fontWeight: 400,
+          whiteSpace: "nowrap",
+          transition: "color var(--dur-fast) var(--ease-out-warm)",
+        }}
+        onMouseEnter={(e) => { if (!addressing) e.currentTarget.style.color = "var(--accent)"; }}
+        onMouseLeave={(e) => { if (!addressing) e.currentTarget.style.color = "var(--text-dim)"; }}
+      >
+        <CornerDownLeft size={11} strokeWidth={1.8} />
+        {label}
+      </button>
+    </Tooltip>
+  );
+}
+
+/**
+ * Runs omp's builtin `/retry` on the failed turn this banner belongs to, so a
+ * prompt stopped by an expired key or a dropped connection does not have to be
+ * typed again. ChatWindow passes a truthy `onRetryRun` only to the one row
+ * `/retry` would re-run (lastRetryableErrorIndex + session-idle), so the
+ * banner just renders when asked.
+ */
+function RetryRunButton({ onRetryRun, retrying }: {
+  onRetryRun: () => void;
+  retrying?: boolean;
+}) {
+  const { t } = useI18n();
+  const label = retrying ? t("messageView.retrying") : t("messageView.retryTurn");
+  return (
+    <Tooltip content={t("messageView.retryTurnTooltip")}>
+      <button
+        type="button"
+        onClick={onRetryRun}
+        disabled={retrying}
+        aria-label={label}
+        style={{
+          display: "flex", alignItems: "center", gap: 4,
+          flexShrink: 0,
+          padding: "2px 8px", height: 22, minHeight: 22,
+          background: "none",
+          border: "1px solid color-mix(in srgb, var(--status-error) 35%, var(--border))",
+          borderRadius: 5,
+          color: "inherit",
+          cursor: retrying ? "not-allowed" : "pointer",
+          opacity: retrying ? 0.6 : 1,
+          fontSize: 11, fontWeight: 400,
+          whiteSpace: "nowrap",
+        }}
+      >
+        <RotateCcw size={11} strokeWidth={1.8} aria-hidden="true" />
+        {label}
+      </button>
+    </Tooltip>
+  );
+}
+function UserMessageView({ message, cwd, onOpenFile, sessionId, entryId, forkEntryId, forkPrefill, onFork, forking, forkDisabled, onEdit, editing, editDisabled }: {
   message: UserMessage;
   cwd?: string;
   onOpenFile?: (filePath: string) => void;
   sessionId?: string;
   entryId?: string;
-  onFork?: (entryId: string, editPrompt: boolean) => void;
+  forkEntryId?: string;
+  forkPrefill?: string;
+  onFork?: (entryId: string, prefill?: string) => void;
   forking?: boolean;
   forkDisabled?: boolean;
   onEdit?: (entryId: string, content: string) => Promise<boolean>;
@@ -411,7 +527,7 @@ function UserMessageView({ message, cwd, onOpenFile, sessionId, entryId, onFork,
   }, [content, imageBlocks.length, updateOverflow]);
 
   const time = formatTime(message.timestamp, locale);
-  const canFork = !!entryId && !!onFork;
+  const canFork = !!forkEntryId && !!onFork;
   const canEdit = !!entryId && !!onEdit && !message.branchSummary;
   if (confirmingEditId !== null && (!canEdit || confirmingEditId !== entryId)) setConfirmingEditId(null);
   const confirmingEdit = canEdit && confirmingEditId === entryId;
@@ -532,7 +648,7 @@ function UserMessageView({ message, cwd, onOpenFile, sessionId, entryId, onFork,
                 </button>
               </Tooltip>
               </>}
-              {canFork && <ForkSessionButton entryId={entryId!} editPrompt onFork={onFork!} forking={forking} forkDisabled={forkDisabled || editing || editDisabled} />}
+              {canFork && <ForkSessionButton entryId={forkEntryId!} prefill={forkPrefill} onFork={onFork!} forking={forking} forkDisabled={forkDisabled || editing || editDisabled} />}
             </div>
           )}
           {time && <span style={{ fontSize: 10, color: "var(--text-dim)" }}>{time}</span>}
@@ -655,20 +771,6 @@ export function HeldMessageView({ held, hostLabel, onDelete, onRetry }: {
     </div>
   );
 }
-export function isInterruptedMessage(errorMessage?: string | null, stopReason?: string): boolean {
-  if (stopReason === "aborted") return true;
-  if (!errorMessage) return false;
-  const lower = errorMessage.toLowerCase().trim();
-  return (
-    lower === "interrupted by user" ||
-    lower === "interrupted" ||
-    lower === "generation stopped by user" ||
-    lower.startsWith("interrupted by user") ||
-    lower.startsWith("interrupted:") ||
-    lower === "aborted" ||
-    lower === "request aborted"
-  );
-}
 
 function AssistantMessageView({
   message,
@@ -682,7 +784,7 @@ function AssistantMessageView({
   sessionId,
   entryId,
   forkEntryId,
-  forkEditsPrompt = false,
+  forkPrefill,
   onFork,
   forking,
   forkDisabled,
@@ -691,6 +793,9 @@ function AssistantMessageView({
   hideThinking,
   sourceBlockIndices,
   liveTokensPerSecond,
+  canRetryRun,
+  onRetryRun,
+  retryingRun,
 }: {
   message: AssistantMessage;
   isStreaming?: boolean;
@@ -702,10 +807,10 @@ function AssistantMessageView({
   prevTimestamp?: number;
   sessionId?: string;
   entryId?: string;
-  /** User entry omp's `branch` command accepts for this reply (see lib/chat-fork.ts). */
+  /** Entry this reply forks at, inclusive (see lib/chat-fork.ts). */
   forkEntryId?: string;
-  forkEditsPrompt?: boolean;
-  onFork?: (entryId: string, editPrompt: boolean) => void;
+  forkPrefill?: string;
+  onFork?: (entryId: string, prefill?: string) => void;
   forking?: boolean;
   forkDisabled?: boolean;
   toolCallsDefaultCollapsed: boolean;
@@ -713,6 +818,14 @@ function AssistantMessageView({
   hideThinking: boolean;
   sourceBlockIndices?: number[];
   liveTokensPerSecond?: number | null;
+  /** True only for the one failed assistant message omp's `/retry` would
+   *  re-run — ChatWindow computes the predicate (lastRetryableErrorIndex)
+   *  plus the session-idle gate and passes it down per row, as for the
+   *  advisor button. */
+  canRetryRun?: boolean;
+  onRetryRun?: () => void;
+  /** True while the `/retry` prompt triggered by this button is in flight. */
+  retryingRun?: boolean;
 }) {
   const { t, locale } = useI18n();
   const { isSupported: ttsSupported, isSpeaking: ttsSpeaking, speakingId: ttsSpeakingId, toggle: ttsToggle } = useSpeechContext();
@@ -931,7 +1044,8 @@ function AssistantMessageView({
               }}
             >
               <CircleAlert size={14} strokeWidth={1.8} aria-hidden="true" style={{ flexShrink: 0, marginTop: 1 }} />
-              <span>{t(errorMessage)}</span>
+              <span style={{ flex: 1, minWidth: 0 }}>{t(errorMessage)}</span>
+              {canRetryRun && onRetryRun && <RetryRunButton onRetryRun={onRetryRun} retrying={retryingRun} />}
             </div>
           )
         )}
@@ -955,7 +1069,7 @@ function AssistantMessageView({
                 </button>
               </Tooltip>
             )}
-            {canFork && <ForkSessionButton entryId={forkEntryId!} editPrompt={forkEditsPrompt} onFork={onFork!} forking={forking} forkDisabled={forkDisabled} />}
+            {canFork && <ForkSessionButton entryId={forkEntryId!} prefill={forkPrefill} onFork={onFork!} forking={forking} forkDisabled={forkDisabled} />}
           </div>
           {time && <span style={{ fontSize: 10, color: "var(--text-dim)", marginLeft: "auto" }}>{time}</span>}
         </div>
@@ -1379,6 +1493,7 @@ const ToolCallBlock = memo(function ToolCallBlock({
                 {t(inputExpanded ? "messageView.collapseInput" : "messageView.showFullInput")}
               </button>
             </div>
+            <SvgWritePreviewPanel toolName={block.toolName} input={block.input} />
             <div id={inputId} hidden={!inputExpanded} className="tool-call-input">
               {inputExpanded && (
                 block.input && typeof block.input === "object" && !Array.isArray(block.input) && Object.keys(block.input).length > 0 ? (
@@ -1584,6 +1699,10 @@ function contextLine(
 }
 
 function friendlyHiddenLabel(customType: string, t: (key: string) => string): string {
+  // The `continue` RPC's synthetic resume directive is the one hidden custom
+  // type with a localized label (messageView.advisorResumeMarker) rather than
+  // a static English string in the map below.
+  if (customType === DEVELOPER_MARKER_CUSTOM_TYPE) return t("messageView.advisorResumeMarker");
   const map: Record<string, string> = {
     "mid-run-todo-nudge": "Todo reminder",
     "todo-error-reminder": "Todo reminder",
@@ -1794,7 +1913,15 @@ function HiddenExtensionView({ message, cwd, onOpenFile, sessionId }: { message:
   );
 }
 
-function CustomMessageView({ message, cwd, onOpenFile, sessionId }: { message: CustomMessage; cwd?: string; onOpenFile?: (filePath: string) => void; sessionId?: string }) {
+function CustomMessageView({ message, cwd, onOpenFile, sessionId, canAddressAdvisor, onAddressAdvisor, addressingAdvisor }: {
+  message: CustomMessage;
+  cwd?: string;
+  onOpenFile?: (filePath: string) => void;
+  sessionId?: string;
+  canAddressAdvisor?: boolean;
+  onAddressAdvisor?: () => void;
+  addressingAdvisor?: boolean;
+}) {
   const { t, locale } = useI18n();
   // Reminders and job notices are activity, as in the TUI: start collapsed to
   // their first line; the header toggles them like a tool call.
@@ -1954,6 +2081,9 @@ function CustomMessageView({ message, cwd, onOpenFile, sessionId }: { message: C
               {copied ? t("messageView.copied") : t("messageView.copy")}
             </button>
           ) : null}
+          {message.customType === "advisor" && canAddressAdvisor && onAddressAdvisor && (
+            <AddressAdvisorButton onAddressAdvisor={onAddressAdvisor} addressing={addressingAdvisor} />
+          )}
           {hasDetails && (
             <button
               onClick={() => {

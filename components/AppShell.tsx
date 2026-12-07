@@ -27,6 +27,7 @@ import { NotificationBell } from "./NotificationBell";
 import { BranchNavigator } from "./BranchNavigator";
 import { LanguageSwitcher } from "./LanguageSwitcher";
 import { CommandPaletteMount } from "./CommandPaletteMount";
+import { useDocumentTitle } from "./AppShell-document-title";
 import { Check, ChevronDown, Command, Ellipsis, Folder, GitBranch, History, Menu, PanelLeft, PanelRight, Server, Terminal, Wand2, Zap } from "lucide-react";
 import { ThemeSwitcher } from "./ThemeSwitcher";
 import { translate, useI18n } from "@/lib/i18n";
@@ -42,6 +43,7 @@ import { buildAtMentionText, buildFileAtMentionsText, buildFileLineMentionText }
 import { findSessionTarget, getInitialNavigation, initialSessionMatches, sameSessionTarget, sessionNavigationUrl } from "@/lib/initial-navigation";
 import type { SubagentInfo } from "@/lib/subagent-types";
 import { agentLinkTarget } from "@/lib/agent-links";
+import { buildAppUrl } from "@/lib/app-url";
 import { comparableProjectPath } from "@/lib/comparable-path";
 import { foldedHostProjectKey, hostProjectKey, LOCAL_HOST_ID, remoteHostId, projectIdentity, projectTargetId } from "@/lib/project-ordering";
 import { isClusterTarget } from "@/lib/hosts/cluster";
@@ -87,7 +89,7 @@ import {
 import type { CrossSessionHostToolCall, ManagedProject, SessionInfo, SessionTreeNode } from "@/lib/types";
 import { runHostTool } from "@/hooks/useAgentSession-stream";
 import { sendAgentCommand } from "@/lib/agent-client";
-import { openEventStream } from "@/lib/event-stream";
+import { onServerBuild, openEventStream } from "@/lib/event-stream";
 import { randomUUID } from "@/lib/random-uuid";
 import type { ChatInputHandle } from "./ChatInput";
 import type { SessionStatsInfo, GenerationSpeedInfo } from "@/lib/pi-types";
@@ -104,7 +106,7 @@ import {
   type AppUpdateStage,
 } from "./AppUpdateDialog";
 import type { UpgradeApproval, UpgradePlan } from "@/lib/upgrade-types";
-import { UpdateToastBody } from "./UpdateToast";
+import { ServerBuildToastBody, UpdateToastBody } from "./UpdateToast";
 import { ArchiveBrowser } from "./ArchiveBrowser";
 import { publishSessionsChanged } from "@/lib/session-change-bus";
 // The settings shell is part of the app bundle so opening it does not fetch or compile a modal chunk. The right panel (viewer included) is a separate chunk, preloaded on the first pointerdown or keydown and mounted on first open.
@@ -219,7 +221,7 @@ export function AppShell({ appName }: { appName: string }) {
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
   const [archiveBrowserOpen, setArchiveBrowserOpen] = useState(false);
   const [modelsRefreshKey, setModelsRefreshKey] = useState(0);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(() => initialNavigation.sidebarOpen);
   const [mobileSidebarReady, setMobileSidebarReady] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState<number>(SIDEBAR_DEFAULT_WIDTH);
   const [toolCallsDefaultCollapsed, setToolCallsDefaultCollapsed] = useState(true);
@@ -694,6 +696,20 @@ export function AppShell({ appName }: { appName: string }) {
       .catch(() => {});
   }, [advanceAppUpdateVisibleStage, handleTerminalAppUpdate, monitorAppUpdate, recoverPreparedAppUpdate, refreshAppUpdate, showAppUpdateStagesThrough, t]);
 
+  // A tab's bundle id (inlined at build time) vs. the server's (server/app.ts's dist/build-id, forwarded through
+  // the worker's hello): dev and an unbuilt bundle have no id, so neither side ever prompts. `serverBuildShownRef`
+  // keeps the toast to once per page load; the worker repeats the same build on every reconnect's hello.
+  const serverBuildShownRef = useRef(false);
+  useEffect(() => {
+    const bundleBuild = process.env.OMP_WEB_PUBLIC_BUILD_ID;
+    if (!bundleBuild) return;
+    return onServerBuild((build) => {
+      if (serverBuildShownRef.current || build === bundleBuild) return;
+      serverBuildShownRef.current = true;
+      toast.info(t("appShell.newBuildAvailable"), <ServerBuildToastBody />, { id: "server-build-updated", timeout: 0 });
+    });
+  }, [t]);
+
   const proceedWithAppUpdate = useCallback(async (approval: UpgradeApproval) => {
     const prepared = appUpdatePlanAttemptRef.current;
     if (
@@ -1123,7 +1139,7 @@ export function AppShell({ appName }: { appName: string }) {
   // Right panel tabs: Explorer | Git changes | open files (Tauri parity).
   const [fileTabs, setFileTabs] = useState<Tab[]>([]);
   const [activeFileTabId, setActiveFileTabId] = useState<string | null>(null);
-  const [rightPanelOpen, setRightPanelOpen] = useState(false);
+  const [rightPanelOpen, setRightPanelOpen] = useState(() => initialNavigation.rightPanelOpen);
   const closeRightPanel = useCallback(() => {
     setRightPanelOpen(false);
     if (!isCompactOverlay) {
@@ -1193,6 +1209,24 @@ export function AppShell({ appName }: { appName: string }) {
   useEffect(() => {
     if (rightPanelOpen) setRightPanelHasOpened(true);
   }, [rightPanelOpen]);
+  // On a narrow viewport the right panel becomes a full-screen modal; it
+  // always starts closed there, the same way the left sidebar's overlay does
+  // on mobile (see the `isMobile` effect above) — a URL that opened it on a
+  // wide screen must not surface a stuck overlay on a reload at phone width.
+  useEffect(() => {
+    if (isCompactOverlay) setRightPanelOpen(false);
+  }, [isCompactOverlay]);
+  // Overlays the live sidebar/right-panel collapse state onto `base` — a
+  // session href from `sessionNavigationUrl`, or the bare "/" — for every
+  // `router.replace` below. Switching sessions this way never drops the
+  // panel params, and toggling a panel never drops the session or host.
+  // Mobile's sidebar overlay and the compact-overlay right panel are
+  // transient UI, not navigable state, so their params are never written
+  // from those viewports.
+  const buildUrl = useCallback((base: string) => buildAppUrl(base, {
+    left: !isMobile && !sidebarOpen,
+    right: !isCompactOverlay && rightPanelOpen,
+  }), [isMobile, isCompactOverlay, sidebarOpen, rightPanelOpen]);
   // Fetch the panel's code on the first interaction, so the first open rarely
   // waits for a download while pages nobody touches never fetch it. A failed
   // preload is retried by the first open.
@@ -1240,9 +1274,9 @@ export function AppShell({ appName }: { appName: string }) {
   // Same @mention format as the chat input's @ autocomplete, so the agent's
   // read tool resolves it the same way (it strips the @ prefix).
   const insertMention = useCallback((text: string) => {
-    if (childId && selectedSession) router.replace(sessionNavigationUrl(selectedSession));
+    if (childId && selectedSession) router.replace(buildUrl(sessionNavigationUrl(selectedSession)));
     chatInputRef.current?.insertText(text);
-  }, [childId, selectedSession, router]);
+  }, [childId, selectedSession, router, buildUrl]);
 
   const handleAtMention = useCallback((relativePath: string, isDir: boolean) => {
     insertMention(buildAtMentionText(relativePath, isDir));
@@ -1328,7 +1362,7 @@ export function AppShell({ appName }: { appName: string }) {
       setSystemPrompt(null);
       setSystemPromptLoading(false);
       setActiveTopPanel(null);
-      router.replace("/");
+      router.replace(buildUrl("/"));
       return;
     }
     // A standalone path is never a fallback for a pending pool placement.
@@ -1365,8 +1399,8 @@ export function AppShell({ appName }: { appName: string }) {
     setSystemPrompt(null);
     setSystemPromptLoading(false);
     setActiveTopPanel(null);
-    router.replace("/");
-  }, [router, selectedSession, newSessionPoolProject]);
+    router.replace(buildUrl("/"));
+  }, [router, selectedSession, newSessionPoolProject, buildUrl]);
 
   const handleSelectSession = useCallback((session: SessionInfo, isRestore = false, subagentId?: string) => {
     // Re-picking the already-open session (sidebar double-click, palette
@@ -1382,7 +1416,7 @@ export function AppShell({ appName }: { appName: string }) {
     if (!isRestore && selectedSession && sameSessionTarget(session, selectedSession)) {
       if (childId !== subagentId) {
         setActiveTopPanel(null);
-        router.replace(sessionNavigationUrl(session, subagentId));
+        router.replace(buildUrl(sessionNavigationUrl(session, subagentId)));
       }
       return;
     }
@@ -1404,17 +1438,17 @@ export function AppShell({ appName }: { appName: string }) {
     }
     // Skip router.replace when restoring from the URL: the param is already correct.
     if (!isRestore) {
-      router.replace(sessionNavigationUrl(session, subagentId));
+      router.replace(buildUrl(sessionNavigationUrl(session, subagentId)));
     }
-  }, [router, isMobile, selectedSession, childId]);
+  }, [router, isMobile, selectedSession, childId, buildUrl]);
 
   const selectChild = useCallback((subagent: SubagentInfo | null) => {
     if (!selectedSession) return;
     setActiveTopPanel(null);
     setSettingsTab(null);
     if (isCompactOverlay) setSidebarOpen(false);
-    router.replace(sessionNavigationUrl(selectedSession, subagent?.id));
-  }, [selectedSession, isCompactOverlay, router]);
+    router.replace(buildUrl(sessionNavigationUrl(selectedSession, subagent?.id)));
+  }, [selectedSession, isCompactOverlay, router, buildUrl]);
 
   // Close one session tab: forget it here only, never delete the session.
   // Closing the selected tab shows its neighbour (picked by SessionTabs), or
@@ -1443,8 +1477,8 @@ export function AppShell({ appName }: { appName: string }) {
       setSidebarOpen(false);
       requestAnimationFrame(() => chatInputRef.current?.focus());
     }
-    router.replace("/");
-  }, [router, isMobile, activeCwd, activePoolProject]);
+    router.replace(buildUrl("/"));
+  }, [router, isMobile, activeCwd, activePoolProject, buildUrl]);
 
   // ---- In-app Navigate back / forward over visited chat views ----
   // Own stack, not the browser History API (that one belongs to the mobile
@@ -1577,8 +1611,8 @@ export function AppShell({ appName }: { appName: string }) {
     setSelectedSession(session);
     setRefreshKey((k) => k + 1);
     hydrateSelectedSession(session.id, session.hostId);
-    router.replace(sessionNavigationUrl(session));
-  }, [router, hydrateSelectedSession]);
+    router.replace(buildUrl(sessionNavigationUrl(session)));
+  }, [router, hydrateSelectedSession, buildUrl]);
 
   const handleSessionMoved = useCallback((oldId: string, newId: string) => {
     if (activeSessionIdRef.current !== oldId) return;
@@ -1590,8 +1624,8 @@ export function AppShell({ appName }: { appName: string }) {
     hydrateSelectedSession(newId, hostId);
     // This is the same conversation. Preserve ChatWindow's run/edit fences
     // and its mounted composer, including unfinished attachments and audio.
-    router.replace(sessionNavigationUrl({ id: newId, hostId }, childId));
-  }, [router, hydrateSelectedSession, activeSelectedSessionHostId, childId]);
+    router.replace(buildUrl(sessionNavigationUrl({ id: newId, hostId }, childId)));
+  }, [router, hydrateSelectedSession, activeSelectedSessionHostId, childId, buildUrl]);
 
   const handleAgentEnd = useCallback(() => {
     setRefreshKey((k) => k + 1);
@@ -1686,8 +1720,8 @@ export function AppShell({ appName }: { appName: string }) {
       path: "",
     }));
     hydrateSelectedSession(newSessionId, hostId);
-    router.replace(sessionNavigationUrl({ id: newSessionId, hostId }));
-  }, [router, hydrateSelectedSession, activeSelectedSessionHostId]);
+    router.replace(buildUrl(sessionNavigationUrl({ id: newSessionId, hostId })));
+  }, [router, hydrateSelectedSession, activeSelectedSessionHostId, buildUrl]);
 
   const handleSessionDeleted = useCallback((sessionId: string) => {
     // The composer for this session can never be reopened, so its draft would
@@ -1707,12 +1741,29 @@ export function AppShell({ appName }: { appName: string }) {
       setBranchActiveLeafId(null);
       setSystemPrompt(null);
       setActiveTopPanel(null);
-      router.replace("/");
+      router.replace(buildUrl("/"));
     }
-  }, [selectedSession, router, workspaceOptions.projects]);
+  }, [selectedSession, router, workspaceOptions.projects, buildUrl]);
   const handleInitialRestoreDone = useCallback(() => {
     setInitialSessionRestored(true);
   }, []);
+  // Mirrors a panel toggle into the URL so a reload restores the same
+  // layout. Read through a ref rather than a dependency: the goal is to
+  // skip only while the ?session= restore above is still in flight (same
+  // Suspense remount risk as a redundant router.replace there), not to
+  // re-fire this effect the moment that restore finishes.
+  const initialSessionRestoredRef = useRef(initialSessionRestored);
+  initialSessionRestoredRef.current = initialSessionRestored;
+  const panelUrlMountedRef = useRef(false);
+  useEffect(() => {
+    if (!panelUrlMountedRef.current) {
+      panelUrlMountedRef.current = true;
+      return;
+    }
+    if (!initialSessionRestoredRef.current) return;
+    router.replace(buildUrl(selectedSession ? sessionNavigationUrl(selectedSession, childId) : "/"));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only sidebarOpen/rightPanelOpen should retrigger the replace; selectedSession/buildUrl/router are read at fire time via closure.
+  }, [sidebarOpen, rightPanelOpen]);
 
   const handleArchiveRestored = useCallback(async (sessionId: string) => {
     setArchiveBrowserOpen(false);
@@ -1744,12 +1795,12 @@ export function AppShell({ appName }: { appName: string }) {
       if (attemptsLeft > 0) {
         archiveRetryTimerRef.current = setTimeout(() => void selectRestoredSession(attemptsLeft - 1), 300);
       } else if (activeSessionIdRef.current === sessionAtRestoreStart) {
-        router.replace(`?session=${encodeURIComponent(sessionId)}`);
+        router.replace(buildUrl(`?session=${encodeURIComponent(sessionId)}`));
       }
     };
 
     void selectRestoredSession();
-  }, [handleSelectSession, router]);
+  }, [handleSelectSession, router, buildUrl]);
 
   const handleCloseFileTab = useCallback((tabId: string) => {
     // Compute everything from the current list outside the updaters: no side
@@ -1808,6 +1859,12 @@ export function AppShell({ appName }: { appName: string }) {
   }, [openUrlAutomatically]);
   const handleSessionOpenUrl = useCallback((url: string) => requestOpenUrl(url, selectedSession?.id ?? "", false), [requestOpenUrl, selectedSession?.id]);
   const pendingCrossHostToolsRef = useRef(new Map<string, AbortController>());
+  // Drives the open session's tab-favicon "waiting" dot: an open_url (OAuth/login
+  // included) confirmation is pending for the session shown in this tab.
+  const pendingOpenUrlForSession = useMemo(
+    () => pendingOpens.some((open) => open.kind === "url" && open.sessionId === selectedSession?.id),
+    [pendingOpens, selectedSession?.id],
+  );
   const handleCrossSessionHostTool = useCallback(async (call: CrossSessionHostToolCall) => {
     const key = JSON.stringify([call.sessionId, call.id]);
     if (pendingCrossHostToolsRef.current.has(key)) return;
@@ -2076,18 +2133,8 @@ export function AppShell({ appName }: { appName: string }) {
   }, [sidebarHistory.exitNeedsNativeBack, t]);
 
   const activeCwdName = activeCwd ? getFileName(activeCwd) || activeCwd : null;
-  const windowTitle = activeCwdName ? `${activeCwdName} - ${appName}` : appName;
-
-  useEffect(() => {
-    const syncWindowTitle = () => {
-      if (document.title !== windowTitle) document.title = windowTitle;
-    };
-
-    syncWindowTitle();
-    const observer = new MutationObserver(syncWindowTitle);
-    observer.observe(document.head, { childList: true, subtree: true, characterData: true });
-    return () => observer.disconnect();
-  }, [windowTitle]);
+  // The tab shows just the session title (else the workspace); the favicon identifies the app.
+  useDocumentTitle(selectedSession?.name || selectedSession?.firstMessage || activeCwdName || appName);
 
   // The sidebar search drives the chat's find-in-page highlights.
   const [chatSearchQuery, setChatSearchQuery] = useState("");
@@ -2870,6 +2917,7 @@ export function AppShell({ appName }: { appName: string }) {
               chatInputRef={chatInputRef}
               onOpenFile={selectedSession || !effectivePoolProject ? handleOpenFile : undefined}
               onOpenUrl={handleSessionOpenUrl}
+              openUrlPending={pendingOpenUrlForSession}
               onBranchDataChange={handleBranchDataChange}
               onSystemPromptChange={handleSystemPromptChange}
               onSystemPromptLoaderChange={handleSystemPromptLoaderChange}

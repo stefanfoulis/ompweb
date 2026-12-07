@@ -109,7 +109,7 @@ server/
   app.ts              `startServer`: `Bun.serve` + route table + gate + SPA fallback; `startProduction` (listen, `register()`, Ready line); `parseListenArgs`
   routes.ts           the API route table (see "Adding an API route"); `routePattern`, `dispatch`
   http.ts             `finalizeResponse` (security headers, gzip for pages and static files, never `/api/`), `serveFile` (dist/, public/, KaTeX), `renderIndex`
-  client-env.ts       build-time constants for the browser bundle (app version, event-stream worker hash)
+  client-env.ts       build-time constants for the browser bundle (app version, commit, event-stream worker hash, build id: empty in dev)
 app/
   index.html          the SPA shell, the bundler entry; #root holds static copies of RouteLoadingFallback and (swapped in on /login by an inline script) LoginForm's first render, painted before the bundle runs
   client.tsx          browser entry: renders `LoginForm` on `/login`, else `AppShell` (a path check, no router)
@@ -311,7 +311,7 @@ bin/
   omp-web-host.js     `ompweb host [login]`: loads lib/hosts/host-cli.ts through jiti; token read from stdin, never argv. `omp-web.js host` requires it in-process (no child) so SIGTERM/SIGINT reach the daemon's stop
 
 scripts/
-  build-client.ts     `npm run build`: bundles app/index.html into dist/ (Bun.build + tailwind-plugin.ts; fonts emitted as /assets files)
+  build-client.ts     `npm run build`: bundles app/index.html into dist/ (Bun.build + tailwind-plugin.ts; fonts emitted as /assets files); writes a random id to dist/build-id, also inlined as OMP_WEB_PUBLIC_BUILD_ID
   tailwind-plugin.ts  bun-plugin-tailwind minus Tailwind's color-mix() polyfill (Bun 1.4.4 drops repeated @supports rules); build and dev
   smoke.ts            `npm run smoke`: starts the built server (or `--binary <path>`, or `--package <dir>`) with a throwaway HOME and the runner of the pinned fork release (`pinnedRunner`, downloaded to `release/runners/`; `--omp <path>` names another; a binary with its own `ompweb-omp` beside it uses that), verifies automatic local-host startup, the SPA, assets, session access, a live session and SSE, then stops its own processes
   transport-metrics.ts `bun scripts/transport-metrics.ts [--since 2h|<ISO>] [--until <ISO>] [--client <id>] [--session <id>] [--file <path>]`: per-transport summary of the browser transport samples and per host and direction of the host link samples (`--session`: link samples of one session; default: the last 24 h of the agent dir's file)
@@ -1015,7 +1015,7 @@ the whole tree shows the "unexpected error" screen. Use `AbortController` + time
 executor-style promises instead. Server code may use them freely.
 
 ### Editing and branching — don't confuse them
-- **Fork** ("Fork a new session from this point" button, `messageView.newSessionTitle`, on user and assistant messages; only offered while the session is idle — ChatWindow gates it on `!sessionBusy && !isNew`): creates a new independent `.jsonl` file via omp's `branch` RPC. Shown as a child in the sidebar tree via `parentSession` header field. `branch` only takes a user entry and keeps the history *before* it, so `lib/chat-fork.ts` maps rows: a user prompt forks at itself and its returned text prefills the fork's composer (edit-and-resend, text only — attached images are not restored); an assistant reply forks at the next user prompt so the reply is kept; the newest reply falls back to its own prompt with the prefill. Rows that would edit the very first prompt (an empty fork) offer no fork.
+- **Fork** ("Fork a new session from this point" button, `messageView.newSessionTitle`, on user and assistant messages; offered while the session is running too — ChatWindow gates it on `!isNew` plus a resolved cut): writes a new independent `.jsonl` file via the runner's `fork_at` command (`packages/ompweb-runner/src/commands/session.ts`), which reads the live session's own file and calls `SessionManager.forkFrom(..., { leafEntryId })` — nothing in the live session is touched, so a running turn keeps streaming into its own file while the fork is cut. Shown as a child in the sidebar tree via `parentSession` header field; like any freshly opened session, the fork has no live process until it is first prompted. The cut is inclusive: `lib/chat-fork.ts` maps rows so an assistant reply forks at itself (keeping that reply) and a user prompt forks at the entry before it, with its own text prefilled into the fork's composer (edit-and-resend, text only — attached images are not restored). Rows that would cut at nothing (the first prompt, or one whose only predecessor is bookkeeping such as a compaction summary) have no fork target.
   The button only opens a `ConfirmDialog` (`ForkSessionButton`); `onFork` runs on confirm, so a stray tap while scrolling never forks.
 - **Edit** (`edit_message`, user-message button): moves the live conversation's history to before that user entry; it is not a read-only historical view or an explicit Fork. The runner's `edit_message` command (`packages/ompweb-runner/src/commands/session.ts` in the oh-my-pi fork) calls omp's `navigateTree(entryId, { summarize: false })` and appends a non-message `omp-web-history-navigation` entry. The web server never imports the Bun-only SDK or rewrites the JSONL.
   - The button only opens a `ConfirmDialog` in `UserMessageView`; `onEdit` runs on confirm, so a stray tap never rewinds the live session.
@@ -1462,6 +1462,12 @@ during the wait.
   an idle stream before its first keep-alive, so a client selecting 110 s
   needs a proxy read timeout above 110 s (see the README's reverse-proxy
   section); the 30 s default needs one above 30 s.
+- **A redeployed server's build vs. a stale tab's.** `dist/build-id` (a random id per `npm run build`, also inlined
+  as `OMP_WEB_PUBLIC_BUILD_ID`) is read once at startup (`server/app.ts`) and held process-global
+  (`setServerBuild`/`serverBuild`, `lib/event-stream-hub.ts`, beside `serverId()`); every `hello` carries it
+  (`MuxControlFrame`), the worker remembers the latest and tells every attached and later-attaching tab
+  (`lib/event-stream.ts`'s `onServerBuild`). `AppShell` compares it to the bundle's own id and shows one sticky
+  "reload" toast per page load when they differ; dev and an unbuilt bundle have no id, so neither side ever prompts.
 - Channels (`lib/event-stream-hub.ts`): `running` (sidebar badges +
   session-list hints), `notifications` (one tab's toasts and in-page system
   notifications, keyed by its `clientId`), `hosts` (the `GET /api/hosts` body on
