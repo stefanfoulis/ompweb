@@ -54,6 +54,7 @@ import type {
   ThinkingContent,
 } from "@/lib/types";
 import type { HeldMessage } from "@/hooks/useAgentSession-queue";
+import { useCollapseSentMessages } from "@/hooks/useCollapseSentMessages";
 
 function ToolCategoryIcon({
   category,
@@ -97,9 +98,9 @@ const MAX_MARKDOWN_CHARS = 100_000;
 // Cap the user "sent" bubble's height so an abnormally long message does not
 // push the conversation off screen; overflow scrolls inside the bubble.
 const USER_BUBBLE_MAX_HEIGHT = 300;
-// A text-only user message collapses to a single-line preview by default (the
-// existing "Show full input" toggle expands it). Messages with images keep the
-// taller cap so their thumbnails stay visible while collapsed.
+// With "Collapse sent messages" on, a text-only user message starts as a
+// single-line preview ("Show full input" expands it). Messages with images
+// always keep the taller cap so their thumbnails stay visible.
 const USER_BUBBLE_COLLAPSED_HEIGHT = "calc(var(--chat-user-font-size) * var(--chat-line-height) + 16px)";
 
 function formatMessageSize(chars: number): string {
@@ -489,6 +490,7 @@ function UserMessageView({ message, cwd, onOpenFile, sessionId, entryId, forkEnt
   const { t, locale } = useI18n();
   const bodyRef = useRef<HTMLDivElement>(null);
   const [expanded, setExpanded] = useState(false);
+  const [collapseSentMessages] = useCollapseSentMessages();
   const [hasOverflow, setHasOverflow] = useState(false);
   // Rows are keyed by index, so bind the dialog to the entry it was opened for.
   const [confirmingEditId, setConfirmingEditId] = useState<string | null>(null);
@@ -557,7 +559,7 @@ function UserMessageView({ message, cwd, onOpenFile, sessionId, entryId, forkEnt
             lineHeight: "var(--chat-line-height)",
             color: "var(--text)",
             wordBreak: "break-word",
-            maxHeight: expanded ? "none" : imageBlocks.length > 0 ? USER_BUBBLE_MAX_HEIGHT : USER_BUBBLE_COLLAPSED_HEIGHT,
+            maxHeight: expanded ? "none" : collapseSentMessages && imageBlocks.length === 0 ? USER_BUBBLE_COLLAPSED_HEIGHT : USER_BUBBLE_MAX_HEIGHT,
             overflowY: "auto",
           }}
         >

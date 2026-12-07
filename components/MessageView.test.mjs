@@ -1459,15 +1459,23 @@ test("a successful shell card exposes its outcome in its accessible name", () =>
   assert.ok(view.getByRole("button", { name: /true.*succeeded/i }));
 });
 
-test("a long text-only user message collapses to a one-line preview", () => {
-  const view = render(React.createElement(MessageView, { message: { role: "user", content: "first line\nsecond line\nthird line\n".repeat(50) } }));
-  const bubble = view.container.querySelector(".chat-message-card");
-  assert.ok(bubble, "no user bubble rendered");
-  assert.match(bubble.style.maxHeight, /calc\(/, "a long user message must collapse to one line, not the old 300px cap");
+test("a long text-only user message shows up to the 300px cap unless the one-line collapse is on", (t) => {
+  const message = { role: "user", content: "first line\nsecond line\nthird line\n".repeat(50) };
+  const capped = render(React.createElement(MessageView, { message }));
+  assert.equal(capped.container.querySelector(".chat-message-card").style.maxHeight, "300px");
+  cleanup();
+
+  window.localStorage.setItem("omp-web:collapse-sent-messages", "true");
+  t.after(() => window.localStorage.removeItem("omp-web:collapse-sent-messages"));
+  const collapsed = render(React.createElement(MessageView, { message }));
+  const bubble = collapsed.container.querySelector(".chat-message-card");
+  assert.match(bubble.style.maxHeight, /calc\(/, "with the setting on, a long user message collapses to one line");
   assert.ok(bubble.style.maxHeight.includes("--chat-user-font-size"), bubble.style.maxHeight);
 });
 
-test("a user message with images keeps the taller collapsed cap", () => {
+test("a user message with images keeps the taller cap even with the one-line collapse on", (t) => {
+  window.localStorage.setItem("omp-web:collapse-sent-messages", "true");
+  t.after(() => window.localStorage.removeItem("omp-web:collapse-sent-messages"));
   const view = render(React.createElement(MessageView, { message: { role: "user", content: [
     { type: "text", text: "see this" },
     { type: "image", source: { type: "base64", data: "iVBORw0KGgo=", media_type: "image/png" } },

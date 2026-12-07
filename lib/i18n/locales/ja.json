@@ -1592,6 +1592,8 @@
   "settingsConfig.openUrlAutomaticallyDesc": "表示中のセッションでエージェントが開くリンクを、すぐに新しいタブで開きます。他のセッションからのリンクは常に確認します。ブラウザーがポップアップをブロックする場合があります。",
   "settingsConfig.sessionTabsVisible": "チャットの上にセッションタブを表示",
   "settingsConfig.sessionTabsVisibleDesc": "開いたセッションをチャットの上にタブとして残します。オフのままにするとブラウザーのタブを使えます。サイドバーのセッションを Ctrl/Cmd クリックすると新しいブラウザータブで開きます。",
+  "settingsConfig.collapseSentMessages": "送信したメッセージを1行に折りたたむ",
+  "settingsConfig.collapseSentMessagesDesc": "送信した各メッセージを1行のプレビューと「入力全体を表示」ボタンで表示します。オフの場合、メッセージは一定の高さまで全体が表示され、それを超える部分はメッセージ内でスクロールします。",
   "settingsConfig.scopeNativeSelectAll": "ネイティブの「すべて選択」の範囲を制限（試験的）",
   "settingsConfig.scopeNativeSelectAllDesc": "ブラウザーやタッチメニューによるページ全体の選択を、操作中のメッセージ、チャット、ファイル内に制限します。意図的なページ全体の選択も制限される場合があります。選択ハンドルやメニューに問題がある場合はオフにしてください。キーボードショートカットには影響しません。",
   "settingsConfig.completionSound": "完了音",

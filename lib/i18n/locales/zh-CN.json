@@ -1592,6 +1592,8 @@
   "settingsConfig.openUrlAutomaticallyDesc": "当前查看的会话中智能体打开的链接会立即在新标签页中打开。来自其他会话的链接始终会先询问。浏览器仍可能拦截弹出窗口。",
   "settingsConfig.sessionTabsVisible": "在聊天上方显示会话标签",
   "settingsConfig.sessionTabsVisibleDesc": "将打开的每个会话作为标签保留在聊天上方。保持关闭则改用浏览器标签：在侧边栏中按住 Ctrl/Cmd 点击会话，会在新的浏览器标签中打开。",
+  "settingsConfig.collapseSentMessages": "将已发送的消息折叠为一行",
+  "settingsConfig.collapseSentMessagesDesc": "将你发送的每条消息显示为一行预览，并附带“显示完整输入”按钮。关闭时，消息在一定高度内完整显示，超出部分在消息内滚动。",
   "settingsConfig.scopeNativeSelectAll": "限制原生“全选”范围（实验性）",
   "settingsConfig.scopeNativeSelectAllDesc": "将浏览器或触控菜单产生的整页选择限制在当前消息、聊天或文件内。也可能缩小主动选择整页的范围。如果选择手柄或菜单出现异常，请关闭此选项。键盘快捷键不受影响。",
   "settingsConfig.completionSound": "完成提示音",

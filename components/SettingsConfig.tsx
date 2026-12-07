@@ -22,6 +22,7 @@ import { useFontSize, type FontSizePreference } from "@/hooks/useFontSize";
 import { useUiScale, type UiScalePreference } from "@/hooks/useUiScale";
 import { useTouchTargets, type TouchTargetsPreference } from "@/hooks/useTouchTargets";
 import { useRecentRunsLimit, type RecentRunsLimitPreset } from "@/hooks/useRecentRunsLimit";
+import { useCollapseSentMessages } from "@/hooks/useCollapseSentMessages";
 import { useSpeechSynthesis } from "@/hooks/useSpeechSynthesis";
 import { useNotificationPrefs } from "@/hooks/useNotifications";
 import { NOTIFICATION_TYPES, renderNotification, type NotificationType } from "@/lib/notification-events";
@@ -153,6 +154,7 @@ const SETTING_INDEX: SettingIndexEntry[] = [
   { id: "never-fold-activity", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.neverFoldActivity", descKey: "settingsConfig.neverFoldActivityDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Never fold tool activity", fallbackDesc: "Show thinking, tool calls and notices as their own rows in every turn instead of folding them into Process details. Overrides \"Hide tool activity while working\".", scope: "UI" },
   { id: "open-url-automatically", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.openUrlAutomatically", descKey: "settingsConfig.openUrlAutomaticallyDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Open agent links without asking", fallbackDesc: "Links the agent opens from the session you are viewing open in a new tab right away. Links from other sessions always ask first. Your browser may still block pop-ups.", scope: "UI" },
   { id: "session-tabs-visible", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.sessionTabsVisible", descKey: "settingsConfig.sessionTabsVisibleDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Show session tabs above the chat", fallbackDesc: "Keep each session you open as a tab above the chat. Leave off to use browser tabs instead: Ctrl/Cmd-click a session in the sidebar opens it in a new browser tab.", scope: "UI" },
+  { id: "collapse-sent-messages", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.collapseSentMessages", descKey: "settingsConfig.collapseSentMessagesDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Collapse sent messages to one line", fallbackDesc: "Show each message you send as a one-line preview with a \"Show full input\" button. Off: a message shows in full up to a few lines' height and scrolls inside past that.", scope: "UI" },
   { id: "scope-native-select-all", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.scopeNativeSelectAll", descKey: "settingsConfig.scopeNativeSelectAllDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Scope native Select All (experimental)", fallbackDesc: "Limit whole-page selections from browser or touch menus to the active message, chat, or file. May also narrow deliberate whole-page selections. Turn off if selection handles or menus misbehave. Keyboard shortcuts are unaffected.", scope: "UI" },
   { id: "tts-autoplay", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.ttsAutoplay", descKey: "settingsConfig.ttsAutoplayDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Auto-read assistant responses", fallbackDesc: "Automatically read aloud new assistant replies when completed.", scope: "UI" },
   { id: "tts-voice", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.ttsVoice", descKey: "settingsConfig.ttsVoiceDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Speech Voice", fallbackDesc: "Select the browser voice for text-to-speech reading.", scope: "UI" },
@@ -1140,6 +1142,7 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
     setPreset: setRecentRunsPreset,
     setCustomValue: setRecentRunsCustomValue,
   } = useRecentRunsLimit();
+  const [collapseSentMessages, setCollapseSentMessages] = useCollapseSentMessages();
   const {
     isSupported: ttsSupported,
     autoPlayEnabled: ttsAutoPlay,
@@ -1536,6 +1539,9 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
                   </NativeSetting>
                   <NativeSetting searchId="session-tabs-visible" label={t("settingsConfig.sessionTabsVisible")} description={t("settingsConfig.sessionTabsVisibleDesc")} scope="UI">
                     <ToggleSwitch checked={sessionTabsVisible} onChange={onSessionTabsVisibleChange} />
+                  </NativeSetting>
+                  <NativeSetting searchId="collapse-sent-messages" label={t("settingsConfig.collapseSentMessages")} description={t("settingsConfig.collapseSentMessagesDesc")} scope="UI">
+                    <ToggleSwitch checked={collapseSentMessages} onChange={setCollapseSentMessages} />
                   </NativeSetting>
                   <NativeSetting searchId="completion-sound" label={t("settingsConfig.completionSound")} description={t("settingsConfig.completionSoundDesc")} scope="UI">
                     <ToggleSwitch
