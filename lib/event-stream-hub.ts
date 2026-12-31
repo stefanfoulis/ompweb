@@ -1,4 +1,5 @@
 import { randomUUID } from "crypto";
+import { listChannels, onChannelsEvent } from "./channels/store";
 import { filePathApiSegments } from "./file-paths";
 import { hostsSnapshot, onHostsChange, onWorkspaceFile } from "./hosts/hub";
 import { resolveWorkspaceHost } from "./api-utils";
@@ -572,6 +573,8 @@ async function openChannel(channel: EventStreamChannel, handle: SubscriptionHand
       return openHostToolsChannel(handle);
     case "hosts":
       return openHostsChannel(handle);
+    case "channels":
+      return openChannelsChannel(handle);
   }
 }
 
@@ -627,6 +630,17 @@ function openNotificationsChannel(clientId: string, handle: SubscriptionHandle):
 function openHostToolsChannel(handle: SubscriptionHandle): SubscribeResult {
   handle.open();
   handle.setDetach(subscribeHostToolCalls((call) => handle.send({ type: "host_tool_call", ...call })));
+  return SUBSCRIBED;
+}
+
+// The Channels view: the channel list on subscribe and after every change, plus each new message
+// and every membership change (`ChannelsEvent`, lib/channels/types.ts).
+function openChannelsChannel(handle: SubscriptionHandle): SubscribeResult {
+  handle.open();
+  // Subscribe BEFORE the initial snapshot: a message posted in between would otherwise be in
+  // neither the snapshot nor a frame.
+  handle.setDetach(onChannelsEvent((event) => handle.send(event)));
+  handle.send({ type: "channels", channels: listChannels() });
   return SUBSCRIBED;
 }
 

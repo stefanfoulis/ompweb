@@ -66,6 +66,8 @@ import {
   selectCurrentSessions,
   useSidebarView,
 } from "./SessionSidebar-current";
+import { ChannelList } from "./ChannelList";
+import { totalChannelUnread, useChannelList } from "@/hooks/useChannels";
 
 /** Deadline for one /api/sessions fetch. A wedged-but-listening server never
  * answers; without this the initial spinner would pend forever. */
@@ -101,7 +103,8 @@ interface Props extends SubagentRowsProps {
   /** Host `selectedCwd` lives on (this machine when absent). */
   selectedHostId?: string | null;
   selectedLogicalProjectKey?: string | null;
-  onCwdChange?: (cwd: string | null, projectRoot: string | null, hostId: string, project?: ManagedProject) => void;
+  /** `automatic` marks the sidebar's own workspace pick, with no user choice behind it. */
+  onCwdChange?: (cwd: string | null, projectRoot: string | null, hostId: string, project?: ManagedProject, automatic?: boolean) => void;
   onWorkspaceOptionsChange?: (projects: ManagedProject[], selectedProject: string | null, cwd: string | null, hostId: string) => void;
   /** The active Git workspace's worktrees and actions (null when the active
    *  workspace is not a Git top-level repo); rendered by the file panel. */
@@ -136,6 +139,9 @@ interface Props extends SubagentRowsProps {
   onSearchQueryChange?: (query: string) => void;
   /** A hit picked from a session's match list; the session is opened too. */
   onOpenSearchMatch?: (target: SearchMatchTarget) => void;
+  /** The open channel, when one took the main pane's place. */
+  selectedChannelId?: number | null;
+  onSelectChannel?: (channelId: number) => void;
 }
 
 
@@ -160,7 +166,7 @@ function loadCollapsedHosts(): Set<string> {
   }
 }
 
-export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, subagent, onSelectSubagent, optimisticSession, onSelectSession, onNewSession, onNewChat, onSelectedSessionInfo, initialSessionId, initialSessionHostId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, selectedHostId: selectedHostIdProp, selectedLogicalProjectKey, onCwdChange, onWorkspaceOptionsChange, onWorktreeContextChange, addProjectOpen, addProjectHostId = LOCAL_HOST_ID, setAddProjectOpen, usageVisible = true, onOpenSettings, onOpenArchive, navigation, updateAvailable, settingsOpen = false, onClose, onSearchQueryChange, onOpenSearchMatch }: Props) {
+export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, subagent, onSelectSubagent, optimisticSession, onSelectSession, onNewSession, onNewChat, onSelectedSessionInfo, initialSessionId, initialSessionHostId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, selectedHostId: selectedHostIdProp, selectedLogicalProjectKey, onCwdChange, onWorkspaceOptionsChange, onWorktreeContextChange, addProjectOpen, addProjectHostId = LOCAL_HOST_ID, setAddProjectOpen, usageVisible = true, onOpenSettings, onOpenArchive, navigation, updateAvailable, settingsOpen = false, onClose, onSearchQueryChange, onOpenSearchMatch, selectedChannelId = null, onSelectChannel }: Props) {
   const subagentRows = useMemo(() => ({ subagent, onSelectSubagent }), [subagent, onSelectSubagent]);
   const viewedSessionId = subagent ? null : selectedSessionId;
   const { t } = useI18n();
@@ -293,9 +299,13 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
   const sortButtonRef = useRef<HTMLButtonElement>(null);
   const closeSortMenu = useCallback(() => setSortMenuOpen(false), []);
   const pinsActive = projectSortMode !== "none";
-  // Current (flat: pinned + active) or All (the workspace tree with the
-  // Pinned group); per browser.
+  // Current (flat: pinned + active), All (the workspace tree with the Pinned
+  // group), or Channels; per browser.
   const [sidebarView, setSidebarView] = useSidebarView();
+  // Subscribed in every view: the switch badges unread channel messages while
+  // another view is shown.
+  const { channels, loaded: channelsLoaded, failed: channelsFailed } = useChannelList();
+  const channelUnread = useMemo(() => totalChannelUnread(channels), [channels]);
 
   // Once the SSE stream has delivered a frame it is the source of truth for
   // running state; late /api/sessions responses must not overwrite it.
@@ -708,6 +718,11 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     expandProject(workspaceKeyOf(project), projectTargetId(project));
   }, [expandProject]);
 
+  // Notify key of the workspace the sidebar picked on its own (the
+  // initial-selection effect below), held until the notification for it goes
+  // out. That pick only gives New Session and the explorer a context, so the
+  // parent has to tell it apart from a workspace the user chose.
+  const automaticSelectionRef = useRef<string | null>(null);
   // Notify parent only when the effective cwd actually changes (not when
   // projectRootFor identity changes due to session/worktree refreshes).
   const lastNotifiedCwdRef = useRef<string | null>(null);
@@ -716,7 +731,9 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     if (lastNotifiedCwdRef.current === notifyKey) return;
     if (selectedPoolKey && !selectedPoolProject) return;
     lastNotifiedCwdRef.current = notifyKey;
-    onCwdChange?.(selectedPoolProject ? null : selectedCwd, selectedPoolProject ? selectedPoolKey : projectRootFor(selectedCwd, selectedHostId), selectedHostId, selectedPoolProject);
+    const automatic = automaticSelectionRef.current === notifyKey;
+    automaticSelectionRef.current = null;
+    onCwdChange?.(selectedPoolProject ? null : selectedCwd, selectedPoolProject ? selectedPoolKey : projectRootFor(selectedCwd, selectedHostId), selectedHostId, selectedPoolProject, automatic);
   }, [selectedCwd, selectedHostId, selectedPoolKey, selectedPoolProject, onCwdChange, projectRootFor]);
 
   // `/move <path>` moves an open session to another directory under the same
@@ -1220,6 +1237,9 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     // Only this machine's projects: a remote host may be offline.
     const top = sortedProjects.find((project) => project.poolId || hostOf(project) === LOCAL_HOST_ID);
     if (!top) return;
+    automaticSelectionRef.current = top.poolId
+      ? projectIdentity(top)
+      : hostProjectKey(projectTargetId(top), top.path);
     setSelectedPoolKey(top.poolId ? projectIdentity(top) : null);
     setSelectedCwd(top.poolId ? null : top.path);
     setSelectedHostId(projectTargetId(top));
@@ -1920,6 +1940,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
         <div style={{ marginLeft: -7 }}>
           <SidebarViewToggle
             view={sidebarView}
+            channelUnread={channelUnread}
             onChange={(view) => {
               setSidebarView(view);
               // The sort orders the workspace tree; its menu must not outlive
@@ -1928,6 +1949,9 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
             }}
           />
         </div>
+        {/* Search, sort, filter and Add workspace are about sessions and
+            workspaces; the Channels view has its own actions in its body. */}
+        {sidebarView !== "channels" && (
         <div style={{ display: "flex", alignItems: "center", gap: 2, marginLeft: "auto" }}>
           <SidebarIconButton
             label={t("sessionSidebar.search")}
@@ -2002,8 +2026,9 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
             <Plus size={15} strokeWidth={1.9} aria-hidden="true" />
           </SidebarIconButton>
         </div>
+        )}
       </div>
-      {searchOpen && (
+      {searchOpen && sidebarView !== "channels" && (
         <div style={{ padding: "0 10px 6px", flexShrink: 0 }}>
           <input
             className="sidebar-session-search"
@@ -2073,7 +2098,16 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
             minHeight: 80,
           }}
         >
-          {loading && (
+          {sidebarView === "channels" && (
+            <ChannelList
+              channels={channels}
+              loaded={channelsLoaded}
+              failed={channelsFailed}
+              selectedChannelId={selectedChannelId ?? null}
+              onSelectChannel={(channelId) => onSelectChannel?.(channelId)}
+            />
+          )}
+          {sidebarView !== "channels" && loading && (
             <div role="status" aria-live="polite" aria-label={t("sessionSidebar.loading")} style={{ display: "grid", gap: 10, padding: "10px 4px" }}>
               <div aria-hidden="true" className="skeleton" style={{ width: "78%", height: 18 }} />
               <div aria-hidden="true" className="skeleton" style={{ width: "92%", height: 30 }} />
@@ -2081,18 +2115,18 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
               <div aria-hidden="true" className="skeleton" style={{ width: "68%", height: 30 }} />
             </div>
           )}
-          {poolsFailed && (
+          {sidebarView !== "channels" && poolsFailed && (
             <div role="alert" style={{ padding: "10px 4px", color: "var(--status-error)", fontSize: 12 }}>
               {t("projects.poolConfigUnavailable")}
             </div>
           )}
-          {projectsError && (
+          {sidebarView !== "channels" && projectsError && (
             <div role="alert" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, padding: "10px 4px", color: "var(--status-error)", fontSize: 12 }}>
               <span>{projectsError}</span>
               <button className="load-retry-button" type="button" onClick={() => { loadSessions(false); void loadProjects(); }} style={{ minHeight: 32, padding: "4px 8px", border: "1px solid var(--border)", borderRadius: "var(--radius-control)", background: "var(--bg-panel)", color: "var(--text)", cursor: "pointer", fontSize: 11, fontWeight: 600 }}>{t("sessionSidebar.refresh")}</button>
             </div>
           )}
-          {error && (
+          {sidebarView !== "channels" && error && (
             <div role="alert" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, padding: "10px 4px", color: "var(--status-error)", fontSize: 12 }}>
               <span>{error}</span>
               <button className="load-retry-button" type="button" onClick={() => { loadSessions(false); void loadProjects(); }} style={{ minHeight: 32, padding: "4px 8px", border: "1px solid var(--border)", borderRadius: "var(--radius-control)", background: "var(--bg-panel)", color: "var(--text)", cursor: "pointer", fontSize: 11, fontWeight: 600 }}>{t("sessionSidebar.refresh")}</button>

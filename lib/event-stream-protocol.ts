@@ -49,7 +49,10 @@ export type EventStreamChannel =
   /** Host tool calls (open_url, notify, open_file) from sessions no tab is watching. */
   | { kind: "host-tools" }
   /** Settings → Hosts: the `GET /api/hosts` body on subscribe and after every change. */
-  | { kind: "hosts" };
+  | { kind: "hosts" }
+  /** Channels: the channel list on subscribe and after every change, plus new messages and membership changes
+   * (`ChannelsEvent`, lib/channels/types.ts). */
+  | { kind: "channels" };
 
 /** How the browser's shared worker reaches the server: SSE + HTTP POST, or the browser link (one WebSocket). */
 export type BrowserTransport = "sse" | "ws";
@@ -145,6 +148,8 @@ export function parseEventStreamChannel(value: unknown): EventStreamChannel | nu
       return { kind: "host-tools" };
     case "hosts":
       return { kind: "hosts" };
+    case "channels":
+      return { kind: "channels" };
     case "session":
       return isBoundedString(channel.sessionId, MAX_ID_LENGTH) ? { kind: "session", sessionId: channel.sessionId } : null;
     case "file": {

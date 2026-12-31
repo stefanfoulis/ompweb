@@ -12,6 +12,10 @@ import * as authAllProviders from "@/app/api/auth/all-providers/route";
 import * as authApiKeyProvider from "@/app/api/auth/api-key/[provider]/route";
 import * as authLoginProvider from "@/app/api/auth/login/[provider]/route";
 import * as authProviders from "@/app/api/auth/providers/route";
+import * as channels from "@/app/api/channels/route";
+import * as channelsId from "@/app/api/channels/[id]/route";
+import * as channelsIdMembers from "@/app/api/channels/[id]/members/route";
+import * as channelsIdMessages from "@/app/api/channels/[id]/messages/route";
 import * as cwdBrowse from "@/app/api/cwd/browse/route";
 import * as cwdPick from "@/app/api/cwd/pick/route";
 import * as cwdPicker from "@/app/api/cwd/picker/route";
@@ -124,6 +128,10 @@ export const ROUTE_MODULES: Record<string, RouteModule> = {
   "auth/api-key/[provider]": authApiKeyProvider,
   "auth/login/[provider]": authLoginProvider,
   "auth/providers": authProviders,
+  "channels": channels,
+  "channels/[id]": channelsId,
+  "channels/[id]/members": channelsIdMembers,
+  "channels/[id]/messages": channelsIdMessages,
   "cwd/browse": cwdBrowse,
   "cwd/pick": cwdPick,
   "cwd/picker": cwdPicker,

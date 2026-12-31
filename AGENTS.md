@@ -141,6 +141,10 @@ app/api/
   notifications/presence/route.ts POST { clientId, deviceId, visible, sessionId, seq }
   notifications/test/route.ts     POST { deviceId } send a test push (502 on push-service refusal)
   notifications/history/route.ts  GET entries | PATCH { ids } mark read | DELETE ?id= remove one, ?all=1 clear
+  channels/route.ts               GET the channel list (`ChannelSummary[]`, archived last) | POST { name, topic? } create (400 invalid_name/invalid_topic, 409 name_taken)
+  channels/[id]/route.ts          GET channel + members | PATCH { name?, topic?, archived?, lastReadId? } | DELETE the channel with its members and history
+  channels/[id]/messages/route.ts GET ?before=&after=&limit= one page, oldest first | POST { body, mentions? } posted as the user (no body field names the author)
+  channels/[id]/members/route.ts  POST { sessionId, wakeMode? } add | PATCH { sessionId, wakeMode } | DELETE ?sessionId= remove
   auth/**                         provider list, login/logout, API keys (via channel commands)
   cwd/validate/route.ts           POST validate/select a cwd
   default-cwd/route.ts            POST create a fresh chat directory `~/.omp-chats/<date>-<id>` (one per call; `lib/chats.ts`)
@@ -207,6 +211,11 @@ lib/
     watch-store.ts     `<agent dir>/omp-web/github-watches.sqlite` (WAL): watches, cursors, pending updates, posted comment ids, read grants; `removeSessionWatches`/`renameSession` do nothing when the file does not exist (a session delete never creates, or on Windows holds open, a store)
     watcher.ts         60 s poller: pending row, then a `prompt` outbox add, then the cursor on acceptance
     tools.ts           the five tools (`GITHUB_TOOL_NAMES`, `GITHUB_REPLAY_SAFE_TOOLS`), run after agent-tools' enabled and rate checks
+  channels/            channels: named chat rooms shared by the user and member sessions (spec `docs/specs/2026-12-22-channels-design.md`)
+    types.ts           shared shapes, limits, error codes and `normalizeChannelName`; browser-importable (no Node or Bun imports)
+    store.ts           `<agent dir>/omp-web/channels.sqlite` (WAL): channels, members, history and the read cursor, with the validation every caller shares and the `onChannelsEvent` notifier
+    errors.ts          `ChannelError` (a `ChannelErrorCode` plus its status) and `withChannelErrors`, which turns one into the route's `{ error, code }`
+    route-utils.ts     `channelIdOr404`: the `[id]` segment as a channel id
   provider-accounts.ts distinct omp accounts per provider from `omp usage` reports (Models → provider detail)
   agent-client.ts      agent commands from the tab: POST /api/agent/[id], or the worker's browser link in the `ws` transport; records each command's `action` sample
   agent-command.ts     `runAgentCommand`: the one command path behind POST /api/agent/[id] and a browser link's `cmd`
@@ -295,6 +304,12 @@ components/
   GhostMirror.tsx     textarea overlay painting ghost-text word completion
   TabBar.tsx          tab bar (Chat + open file tabs)
   WorktreesPanel.tsx  file-panel Worktrees tab, and `WorktreePicker` (the same panel in a popover on the new-session screen): search, switch, create (also from a branch with no checkout), remove, keep-updated toggle, cleanup (tab only)
+  ChannelList.tsx     sidebar Channels view: unread first, collapsed Archived group, New channel
+  ChannelView.tsx     a channel in the main pane: header actions (rename, topic, archive, delete), history with older pages on scroll-up, `MarkdownBody` bodies, author chips
+  ChannelComposer.tsx channel composer: Enter/Shift+Enter with ChatInput's IME handling, `@` member autocomplete that records session ids in `mentions`
+  ChannelMembers.tsx  channel member panel: name/workspace/host/running, wake-mode select, remove, Add session search
+  ChannelEditDialog.tsx create / rename / edit-topic dialog; shows the server's error
+  Channel-helpers.ts  session display names, `mentionToken` (whitespace → hyphens, so a mention is one word), labels, time format, sidebar sort
   ui/                 shared primitives: Dialog/Tooltip/Collapsible, fields, toast
 
 hooks/
@@ -310,6 +325,8 @@ hooks/
   useWordPrediction.ts     debounced omp predict_word ghost text + feedback
   useBtw.ts                /btw records/active panel/history dialog fed by btw_* SSE frames
   useChatSearchHighlights.ts  find-in-page for the sidebar search: CSS Custom Highlight API paint + jump to a picked hit
+  useChannels.ts           channel REST client (`ChannelRequestError`), `useChannelList` (the `channels` stream), `useChannelThread` (one channel: paging, reconnect catch-up, read cursor), `totalChannelUnread`
+  useSessionDirectory.ts   `/api/sessions` (15 s refresh) as `{ sessions, byId, runningIds }`: current names, workspaces and running state for channel members and authors
 
 bin/
   bun-runtime.js      resolves the Bun binary (npm `@oven/bun-*`, else PATH, minimum version check); used by the launcher, scripts and nix
@@ -1453,6 +1470,14 @@ during the wait.
 - **CI is reported once per head.** A head's result is sent once, when its checks visible at that poll have all completed. Workflows that start later on the same head (chained `workflow_run`) and re-runs of that head are not reported.
 - **Agent tools off pauses watches.** The poller checks `agentToolsEnabled` each cycle. With **Agent tools** off, polling stops and watches are kept; turning it back on resumes from the stored cursors, so what happened meanwhile is delivered then.
 
+### Channels (lib/channels/, /api/channels, docs/specs/2026-12-22-channels-design.md)
+- **The server stamps every author.** `postMessage` takes the author from its caller's own authority: the HTTP route always passes `{ kind: "user" }` (the password gate is what makes the request the user's), and the `channel_post` tool of step 2 passes the calling session. No request body field is read for it, so a message can never claim to come from someone else. A session author also stores the session's name and host at post time, so the history still reads correctly after a rename or a delete.
+- **Validation lives in the store**, not in the routes: both callers must refuse the same things. Each refusal is a `ChannelError` carrying the `ChannelErrorCode` and the status the routes answer (`withChannelErrors`). An id that is not a positive integer names no channel and is a 404 like a missing one.
+- **Names are unique among live channels only** (`channels_live_name`, a partial index): archiving releases the name, un-archiving under a taken one is 409 `name_taken`. The check and the insert run inside `BEGIN IMMEDIATE`, so another omp-web on the same store cannot slip between them.
+- **Unread = messages after `last_read_id` that the user did not write**, counted in SQL beside `memberCount` and the last-message columns. Posting as the user moves the cursor to the new message; `PATCH { lastReadId }` only moves it forward and never past the newest message, so a stale client cannot hide what it never showed.
+- **Frames** (`onChannelsEvent` → the `{ kind: "channels" }` channel, `openChannelsChannel` in `lib/event-stream-hub.ts`): `channel-message` before the `channels` snapshot that counts it, and `channel-members` before the snapshot of a membership change. The hub subscribes before sending its initial snapshot, as the `running` channel does. Only this process's writes are announced; a second omp-web on the same store has its own listeners.
+- **Step 2 hooks.** The schema already carries session authors (`author_kind`, `author_session_id`, `author_label`, `author_host_id`) and each member's `wake_mode` (`WAKE_MODES`), so the agent tools and delivery need no migration: they call `postMessage` with a session author and read `listMembers` for who to wake. Step 1 does not check that a member session exists — sessions live on other hosts and can be resumed later; the UI picks from the session list.
+
 ### Live event stream: one socket per browser (`/api/events`)
 - Browsers cap HTTP/1.1 at **6 connections per host across all tabs**, and an
   SSE response pins one for its lifetime. Per-stream SSE (sidebar + host
@@ -1498,7 +1523,8 @@ during the wait.
   subscribe and on every link or registry change), `host-tools` (cross-session
   `open_url`/`notify`/`open_file` calls), `session` (observer-only, never
   spawns omp; queues and merges `message_update` frames under backpressure,
-  see "Streaming message updates"), `file` (viewer watch, same allow-list as `/api/files`). A
+  see "Streaming message updates"), `file` (viewer watch, same allow-list as `/api/files`),
+  `channels` (the channel list, new messages and membership changes; see "Channels"). A
   failing frame ends only its own subscription, never the shared socket.
 - Split channels by consumer, lifetime, key and access check, not by which
   stream happens to be open: a subscription costs one `POST`, not a socket, so

@@ -41,7 +41,7 @@ import { getFileApiUrl, getFileName, getRelativeFilePath, joinFilePath } from "@
 import { normalizeLocalPath } from "@/lib/file-links";
 import type { WorkspaceFileSource } from "@/lib/workspace-types";
 import { buildAtMentionText, buildFileAtMentionsText, buildFileLineMentionText } from "@/lib/file-fuzzy";
-import { findSessionTarget, getInitialNavigation, initialSessionMatches, sameSessionTarget, sessionNavigationUrl } from "@/lib/initial-navigation";
+import { channelNavigationUrl, findSessionTarget, getInitialNavigation, initialSessionMatches, sameSessionTarget, sessionNavigationUrl } from "@/lib/initial-navigation";
 import type { SubagentInfo } from "@/lib/subagent-types";
 import { agentLinkTarget } from "@/lib/agent-links";
 import { buildAppUrl } from "@/lib/app-url";
@@ -110,6 +110,7 @@ import {
 import type { UpgradeApproval, UpgradePlan } from "@/lib/upgrade-types";
 import { ServerBuildToastBody, UpdateToastBody } from "./UpdateToast";
 import { ArchiveBrowser } from "./ArchiveBrowser";
+import { ChannelView } from "./ChannelView";
 import { publishSessionsChanged } from "@/lib/session-change-bus";
 // The settings shell is part of the app bundle so opening it does not fetch or compile a modal chunk. The right panel (viewer included) is a separate chunk, preloaded on the first pointerdown or keydown and mounted on first open.
 // No loading placeholder: it would take the panel's place in the layout (on
@@ -162,6 +163,9 @@ export function AppShell({ appName }: { appName: string }) {
   const isCompactOverlay = useIsCompactOverlay();
   const [selectedSession, setSelectedSession] = useState<SessionInfo | null>(null);
   const currentNavigation = useMemo(() => getInitialNavigation(searchParams), [searchParams]);
+  // The open channel comes straight from the URL, so the browser's back and
+  // forward move between a channel and a session without extra state.
+  const selectedChannelId = currentNavigation.channelId ?? null;
   const childId = selectedSession && initialSessionMatches(selectedSession, currentNavigation) ? currentNavigation.subagentId : undefined;
   const [roster, setRoster] = useState<{ parent: SessionInfo; agents: SubagentInfo[]; shape: string } | null>(null);
   const onSubagentsChange = useCallback((agents: SubagentInfo[]) => {
@@ -1359,7 +1363,17 @@ export function AppShell({ appName }: { appName: string }) {
     return () => controller.abort();
   }, [initialNavigation]);
 
-  const handleCwdChange = useCallback((cwd: string | null, projectRoot: string | null, hostId: string, project?: ManagedProject) => {
+  const handleCwdChange = useCallback((cwd: string | null, projectRoot: string | null, hostId: string, project?: ManagedProject, automatic = false) => {
+    // An open channel owns the main pane, and `channel=<id>` is the only
+    // record of it. The sidebar picks a workspace on its own as soon as the
+    // project list arrives, just to give New Session and the explorer a
+    // context: that pick must keep the channel in the URL, or opening a
+    // channel link would fall back to the new-session screen a second after
+    // the page loaded. A workspace the user picks does take the pane, the
+    // same way picking a session does.
+    const workspaceUrl = buildUrl(automatic && selectedChannelId !== null
+      ? channelNavigationUrl(selectedChannelId)
+      : "/");
     setActivePoolProject(project?.poolId ? project : null);
     setActiveCwd(project?.poolId ? null : cwd);
     setActiveHostId(project?.poolId ? undefined : remoteHostId(hostId));
@@ -1377,7 +1391,7 @@ export function AppShell({ appName }: { appName: string }) {
       setSystemPrompt(null);
       setSystemPromptLoading(false);
       setActiveTopPanel(null);
-      router.replace(buildUrl("/"));
+      router.replace(workspaceUrl);
       return;
     }
     // A standalone path is never a fallback for a pending pool placement.
@@ -1414,8 +1428,8 @@ export function AppShell({ appName }: { appName: string }) {
     setSystemPrompt(null);
     setSystemPromptLoading(false);
     setActiveTopPanel(null);
-    router.replace(buildUrl("/"));
-  }, [router, selectedSession, newSessionPoolProject, buildUrl]);
+    router.replace(workspaceUrl);
+  }, [router, selectedSession, newSessionPoolProject, selectedChannelId, buildUrl]);
 
   const handleSelectSession = useCallback((session: SessionInfo, isRestore = false, subagentId?: string) => {
     // Re-picking the already-open session (sidebar double-click, palette
@@ -1429,7 +1443,8 @@ export function AppShell({ appName }: { appName: string }) {
       if (!subagentId) requestAnimationFrame(() => chatInputRef.current?.focus());
     }
     if (!isRestore && selectedSession && sameSessionTarget(session, selectedSession)) {
-      if (childId !== subagentId) {
+      // Picking the open session again still has to leave an open channel.
+      if (childId !== subagentId || selectedChannelId !== null) {
         setActiveTopPanel(null);
         router.replace(buildUrl(sessionNavigationUrl(session, subagentId)));
       }
@@ -1455,7 +1470,21 @@ export function AppShell({ appName }: { appName: string }) {
     if (!isRestore) {
       router.replace(buildUrl(sessionNavigationUrl(session, subagentId)));
     }
-  }, [router, isMobile, selectedSession, childId, buildUrl]);
+  }, [router, isMobile, selectedSession, childId, selectedChannelId, buildUrl]);
+
+  // Channels live in the URL, like sessions, so a reload and the in-app
+  // back/forward land on the same view. Picking a session replaces the param.
+  const handleSelectChannel = useCallback((nextChannelId: number) => {
+    setSettingsTab(null);
+    if (isMobile) setSidebarOpen(false);
+    router.replace(buildUrl(channelNavigationUrl(nextChannelId)));
+  }, [router, isMobile, buildUrl]);
+
+  const [openChannelName, setOpenChannelName] = useState<string | null>(null);
+
+  const handleChannelGone = useCallback(() => {
+    router.replace(buildUrl(selectedSession ? sessionNavigationUrl(selectedSession, childId) : "/"));
+  }, [router, selectedSession, childId, buildUrl]);
 
   const selectChild = useCallback((subagent: SubagentInfo | null) => {
     if (!selectedSession) return;
@@ -1824,7 +1853,9 @@ export function AppShell({ appName }: { appName: string }) {
       return;
     }
     if (!initialSessionRestoredRef.current) return;
-    router.replace(buildUrl(selectedSession ? sessionNavigationUrl(selectedSession, childId) : "/"));
+    router.replace(buildUrl(selectedChannelId !== null
+      ? channelNavigationUrl(selectedChannelId)
+      : selectedSession ? sessionNavigationUrl(selectedSession, childId) : "/"));
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only sidebarOpen/rightPanelOpen should retrigger the replace; selectedSession/buildUrl/router are read at fire time via closure.
   }, [sidebarOpen, rightPanelOpen]);
 
@@ -2112,7 +2143,9 @@ export function AppShell({ appName }: { appName: string }) {
   // What Settings act for, as settingsHostId picks it: the sidebar's project, else the open session, the new chat, the pool project.
   const settingsTarget = activeCwd ? { hostId: activeHostId } : selectedSession ?? (newSessionCwd !== null ? { hostId: newSessionHostId } : effectivePoolProject);
   const clusterSettings = isClusterTarget(settingsTarget, settingsHostId, pools);
-  const showChat = selectedSession !== null || effectiveNewSessionCwd !== null || effectivePoolProject !== null;
+  // A channel takes the main pane in place of a session, so the chat and its
+  // header controls stand down while one is open.
+  const showChat = selectedChannelId === null && (selectedSession !== null || effectiveNewSessionCwd !== null || effectivePoolProject !== null);
   const currentRate = generationSpeed?.current;
   const rate = currentRate ?? generationSpeed?.average;
   const speed = showChat ? formatGenerationSpeed(rate) : null;
@@ -2198,8 +2231,11 @@ export function AppShell({ appName }: { appName: string }) {
   }, [sidebarHistory.exitNeedsNativeBack, t]);
 
   const activeCwdName = activeCwd ? getFileName(activeCwd) || activeCwd : null;
-  // The tab shows just the session title (else the workspace); the favicon identifies the app.
-  useDocumentTitle(selectedSession?.name || selectedSession?.firstMessage || activeCwdName || appName);
+  // The tab shows just the session title, or the open channel (else the workspace); the favicon
+  // identifies the app.
+  useDocumentTitle(selectedChannelId !== null
+    ? (openChannelName ? `#${openChannelName}` : appName)
+    : selectedSession?.name || selectedSession?.firstMessage || activeCwdName || appName);
 
   // The sidebar search drives the chat's find-in-page highlights.
   const [chatSearchQuery, setChatSearchQuery] = useState("");
@@ -2250,6 +2286,8 @@ export function AppShell({ appName }: { appName: string }) {
       onClose={isMobile ? handleSidebarToggle : undefined}
       onSearchQueryChange={handleSearchQueryChange}
       onOpenSearchMatch={setSearchMatchTarget}
+      selectedChannelId={selectedChannelId}
+      onSelectChannel={handleSelectChannel}
     />
   );
 
@@ -2854,7 +2892,14 @@ export function AppShell({ appName }: { appName: string }) {
               onClose={handleCloseSessionTab}
             />
           )}
-          {showChat ? (
+          {selectedChannelId !== null ? (
+            <ChannelView
+              key={selectedChannelId}
+              channelId={selectedChannelId}
+              onChannelGone={handleChannelGone}
+              onChannelName={setOpenChannelName}
+            />
+          ) : showChat ? (
             <ChatWindow
               key={sessionKey}
               session={selectedSession}

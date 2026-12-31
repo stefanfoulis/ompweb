@@ -21,7 +21,7 @@ import { SessionItem } from "./SessionSidebar-rows";
  * its own workspace.
  */
 
-export type SidebarView = "current" | "all";
+export type SidebarView = "current" | "all" | "channels";
 
 const SIDEBAR_VIEW_STORAGE_KEY = "omp-web:sidebar-view";
 
@@ -38,7 +38,7 @@ function subscribeSidebarView(onChange: () => void): () => void {
 function storedSidebarView(): SidebarView {
   try {
     const stored = window.localStorage.getItem(SIDEBAR_VIEW_STORAGE_KEY);
-    return stored === "current" ? stored : "all";
+    return stored === "current" || stored === "channels" ? stored : "all";
   } catch {
     return "all";
   }
@@ -98,18 +98,34 @@ export function selectCurrentSessions(
   });
 }
 
-/** The Current / All switch, in the sidebar's section header. */
-export function SidebarViewToggle({ view, onChange }: { view: SidebarView; onChange: (view: SidebarView) => void }) {
-  const { t } = useI18n();
+/** The Current / All / Channels switch, in the sidebar's section header. */
+export function SidebarViewToggle({ view, channelUnread, onChange }: {
+  view: SidebarView;
+  /** Unread channel messages, badged on the Channels tab while another view is shown. */
+  channelUnread: number;
+  onChange: (view: SidebarView) => void;
+}) {
+  const { t, tn } = useI18n();
   return (
     <div role="group" aria-label={t("sessionSidebar.viewToggle")} style={{ display: "flex", alignItems: "center", gap: 2, minWidth: 0 }}>
       <ViewToggleButton label={t("sessionSidebar.viewCurrent")} active={view === "current"} onClick={() => onChange("current")} />
       <ViewToggleButton label={t("sessionSidebar.viewAll")} active={view === "all"} onClick={() => onChange("all")} />
+      <ViewToggleButton
+        label={t("sessionSidebar.viewChannels")}
+        active={view === "channels"}
+        onClick={() => onChange("channels")}
+        badge={view === "channels" || channelUnread === 0 ? null : { count: channelUnread, label: tn("channels.unreadCount", channelUnread) }}
+      />
     </div>
   );
 }
 
-function ViewToggleButton({ label, active, onClick }: { label: string; active: boolean; onClick: () => void }) {
+function ViewToggleButton({ label, active, badge, onClick }: {
+  label: string;
+  active: boolean;
+  badge?: { count: number; label: string } | null;
+  onClick: () => void;
+}) {
   return (
     <button
       type="button"
@@ -117,6 +133,9 @@ function ViewToggleButton({ label, active, onClick }: { label: string; active: b
       aria-pressed={active}
       onClick={onClick}
       style={{
+        display: "inline-flex",
+        alignItems: "center",
+        gap: 4,
         height: 22,
         padding: "0 7px",
         flexShrink: 0,
@@ -133,6 +152,24 @@ function ViewToggleButton({ label, active, onClick }: { label: string; active: b
       }}
     >
       {label}
+      {badge && (
+        <span
+          aria-label={badge.label}
+          style={{
+            minWidth: 15,
+            padding: "0 4px",
+            borderRadius: 8,
+            background: "var(--accent-strong)",
+            color: "var(--on-accent)",
+            fontSize: 9.5,
+            fontWeight: 700,
+            letterSpacing: 0,
+            textAlign: "center",
+          }}
+        >
+          {badge.count}
+        </span>
+      )}
     </button>
   );
 }
