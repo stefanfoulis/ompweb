@@ -306,7 +306,7 @@ components/
   WorktreesPanel.tsx  file-panel Worktrees tab, and `WorktreePicker` (the same panel in a popover on the new-session screen): search, switch, create (also from a branch with no checkout), remove, keep-updated toggle, cleanup (tab only)
   ChannelList.tsx     sidebar Channels view: unread first, collapsed Archived group, New channel
   ChannelView.tsx     a channel in the main pane: header actions (rename, topic, archive, delete), history with older pages on scroll-up, `MarkdownBody` bodies, author chips
-  ChannelComposer.tsx channel composer: Enter/Shift+Enter with ChatInput's IME handling, `@` member autocomplete that records session ids in `mentions`
+  ChannelComposer.tsx channel composer: ChatInput's submit key (`isSubmitKey`) and IME handling, `@` member autocomplete that records session ids in `mentions`
   ChannelMembers.tsx  channel member panel: name/workspace/host/running, wake-mode select, remove, Add session search
   ChannelEditDialog.tsx create / rename / edit-topic dialog; shows the server's error
   Channel-helpers.ts  session display names, `mentionToken` (whitespace → hyphens, so a mention is one word), labels, time format, sidebar sort

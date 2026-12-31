@@ -126,10 +126,14 @@ test("a session author shows its current name, a deleted one its dimmed snapshot
   assert.equal(gone.style.fontStyle, "italic");
 });
 
-test("Enter posts the message and clears the composer", async () => {
+test("Ctrl+Enter posts the message and clears the composer; Enter is left to add a line", async () => {
   await mount();
   type("Ready to merge.");
-  act(() => { fireEvent.keyDown(composer(), { key: "Enter" }); });
+  let allowed;
+  act(() => { allowed = fireEvent.keyDown(composer(), { key: "Enter" }); });
+  assert.equal(allowed, true);
+  assert.equal(lastPost(), undefined);
+  act(() => { fireEvent.keyDown(composer(), { key: "Enter", ctrlKey: true }); });
 
   await waitFor(() => assert.ok(lastPost()));
   assert.deepEqual(lastPost().body, { body: "Ready to merge.", mentions: [] });
@@ -144,7 +148,7 @@ test("a mention records the session id it inserted", async () => {
   await waitFor(() => assert.equal(composer().value, "@API-service "));
 
   type("@API-service ship it");
-  act(() => { fireEvent.keyDown(composer(), { key: "Enter" }); });
+  act(() => { fireEvent.keyDown(composer(), { key: "Enter", ctrlKey: true }); });
 
   await waitFor(() => assert.ok(lastPost()));
   assert.deepEqual(lastPost().body, { body: "@API-service ship it", mentions: ["sess-api"] });
@@ -159,7 +163,7 @@ test("a mention whose text the user deleted again is not sent", async () => {
 
   // The user removes the mention text before sending.
   type("ship it");
-  act(() => { fireEvent.keyDown(composer(), { key: "Enter" }); });
+  act(() => { fireEvent.keyDown(composer(), { key: "Enter", ctrlKey: true }); });
 
   await waitFor(() => assert.ok(lastPost()));
   assert.deepEqual(lastPost().body, { body: "ship it", mentions: [] });

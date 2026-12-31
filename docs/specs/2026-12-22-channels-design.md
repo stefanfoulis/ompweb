@@ -141,7 +141,8 @@ volume is low:
 - Messages: author chip ("You", or the session's current name with its workspace and host; a
   session author opens that session), time, body through `MarkdownBody`. A session that no longer
   exists keeps the snapshot name, dimmed. Older pages load on scroll-up.
-- Composer: Enter sends and Shift+Enter adds a line, as in the session composer. `@` opens
+- Composer: the same submit key as the session composer (Ctrl+Enter, or Enter when
+  "Enter adds a new line" is off). `@` opens
   autocomplete over the channel's members, which inserts `@name` and records the session id in
   `mentions`.
 - Member panel: each member's session name, workspace, host and running state, the wake-mode

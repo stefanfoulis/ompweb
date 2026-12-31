@@ -4,6 +4,7 @@ import { useCallback, useMemo, useRef, useState, type KeyboardEvent } from "reac
 import { SendHorizontal } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { useIsMobile } from "@/hooks/useIsMobile";
+import { isSubmitKey } from "@/lib/composer-prefs";
 import { MAX_CHANNEL_MESSAGE_CHARS } from "@/lib/channels/types";
 import { mentionToken } from "./Channel-helpers";
 
@@ -138,14 +139,14 @@ export function ChannelComposer({ members, disabled, disabledReason, onSend }: {
         setQuery(null);
         return;
       }
-      if ((event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) && matches[activeIndex]) {
+      // Ctrl/Cmd+Enter sends the text as typed, as in the session composer.
+      if ((event.key === "Tab" || (event.key === "Enter" && !event.shiftKey && !event.ctrlKey && !event.metaKey)) && matches[activeIndex]) {
         event.preventDefault();
         applyMention(matches[activeIndex]);
         return;
       }
     }
-    // Soft keyboards rarely offer Shift+Enter, so there Enter adds a line and Send submits.
-    if (event.key === "Enter" && !event.shiftKey && !isMobile) {
+    if (isSubmitKey(event, isMobile)) {
       event.preventDefault();
       send();
     }
