@@ -3246,8 +3246,8 @@ test("StrictMode final unmount owns the observer attached after its first cleanu
 // ---------------------------------------------------------------------------
 
 /** Mid-run baseline used by the recovery tests. */
-async function startStreamingRun(sid) {
-  const { w, es } = await startRun(sid, "q1");
+async function startStreamingRun(sid, options = {}) {
+  const { w, es } = await startRun(sid, "q1", false, options);
   await act(async () => {
     es.emit({ type: "agent_start" });
     es.emit({ type: "message_update", message: assistantMsg("a1", "streaming") });
@@ -4183,7 +4183,7 @@ test("forking carries the advisor choice to the child's next native command", as
     match: (method, url) => method === "POST" && url.startsWith("/api/agent/advisor-parent"),
     produce: async () => ({ value: { success: true, data: { newSessionId: "advisor-child" } } }),
   });
-  await act(async () => { await w.latest.handleFork("e0", false); });
+  await act(async () => { await w.latest.handleFork("e0"); });
   assert.deepEqual(forked, ["advisor-child"]);
   assert.equal(localStorage.getItem("omp-advisor-enabled:advisor-child"), "true");
   const { sendAgentCommand } = await import("@/lib/agent-client");
@@ -4218,21 +4218,53 @@ test("a new chat starts with Advisor off when the global default is absent", asy
   w.unmount();
 });
 
-test("an edit-and-resend fork puts the branched prompt into the child's composer", async () => {
+test("a prompt's fork puts that prompt back into the child's composer", async () => {
   const { getDraft, clearDraft } = await import("@/lib/draft-store");
-  for (const [editPrompt, child] of [[true, "edit-child"], [false, "keep-child"]]) {
+  for (const [prefill, child] of [["retry this", "edit-child"], [undefined, "keep-child"]]) {
     resetWorld();
     primeSession("fork-parent", [userMsg("u0", "q")]);
     const w = await mountSession("fork-parent", undefined, { onSessionForked: () => {} });
     world.holds.push({
       match: (method, url) => method === "POST" && url.startsWith("/api/agent/fork-parent"),
-      produce: async () => ({ value: { success: true, data: { newSessionId: child, text: "retry this" } } }),
+      // The real rpc-manager echoes the command's own prefill back as `text`,
+      // since `fork_at` returns no prompt text of its own.
+      produce: async () => ({ value: { success: true, data: { newSessionId: child, text: prefill } } }),
     });
-    await act(async () => { await w.latest.handleFork("u0", editPrompt); });
-    assert.equal(getDraft(child)?.value, editPrompt ? "retry this" : undefined);
+    await act(async () => { await w.latest.handleFork("u0", prefill); });
+    assert.equal(getDraft(child)?.value, prefill);
     clearDraft(child);
     w.unmount();
   }
+});
+
+test("forking while the agent runs spawns the fork and leaves the running turn streaming", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const forked = [];
+  const { w, es } = await startStreamingRun("s1", { onSessionForked: (id) => forked.push(id) });
+  // Matched on the command, not just the URL: the live run's own background
+  // POSTs to this session must not consume the fork's reply.
+  world.holds.push({
+    match: (method, url, body) => method === "POST" && url.startsWith("/api/agent/s1") && body?.type === "fork",
+    produce: async () => ({ value: { success: true, data: { newSessionId: "mid-run-child" } } }),
+  });
+
+  await act(async () => { await w.latest.handleFork("a1"); });
+
+  const forkCalls = world.calls.filter((call) => call.method === "POST" && call.body?.type === "fork");
+  assert.deepEqual(forkCalls.map((call) => [call.url, call.body.entryId]), [["/api/agent/s1", "a1"]]);
+  // The running session's own process is never addressed: no native branch, no abort.
+  assert.deepEqual(world.calls.filter((call) => call.body?.type === "branch"), []);
+  assert.deepEqual(forked, ["mid-run-child"]);
+  assert.equal(w.latest.agentRunning, true);
+
+  await act(async () => {
+    es.emit({ type: "message_update", message: assistantMsg("a1", "streaming on") });
+    await Promise.resolve();
+  });
+  await settle(90);
+  assert.equal(w.latest.agentRunning, true);
+  assert.equal(w.latest.streamState.streamingMessage?.content[0].text, "streaming on");
 });
 
 test("a second fork click while one is in flight sends no second fork command", async () => {
@@ -4249,8 +4281,8 @@ test("a second fork click while one is in flight sends no second fork command", 
     },
   });
   let first;
-  await act(async () => { first = w.latest.handleFork("u0", false); await sleep(20); });
-  await act(async () => { await w.latest.handleFork("u0", false); });
+  await act(async () => { first = w.latest.handleFork("u0"); await sleep(20); });
+  await act(async () => { await w.latest.handleFork("u0"); });
   release();
   await act(async () => { await first; });
   const forkCalls = world.calls.filter((c) => c.method === "POST" && c.url.startsWith("/api/agent/fork-busy"));
@@ -9604,3 +9636,165 @@ test("an offline send follows its held bubble when the worker list arrives befor
   assert.ok(followed > 0, "a committed Send follows the held bubble without waiting for another server frame");
 });
 
+
+test("handleAddressAdvisor posts continue/advisor and marks the run started exactly like a normal prompt", async () => {
+  resetWorld();
+  primeSession("s1", [
+    userMsg("u0", "question"),
+    assistantMsg("a1", "answer"),
+    { role: "custom", customType: "advisor", content: "Consider X.", display: true },
+  ]);
+  const w = await mountSession("s1");
+  assert.equal(w.latest.agentRunning, false);
+
+  // An idle session's SSE stream is not auto-connected on mount (see the
+  // mount effect in useAgentSession.ts) — handleAddressAdvisor must open one
+  // itself, same as handleSend's existing-session branch.
+  let addressPromise;
+  await act(async () => {
+    addressPromise = w.latest.handleAddressAdvisor();
+    await sleep(30); // let the pre-connect get_state POST settle
+  });
+  const es = lastEs();
+  assert.ok(es, "an EventSource must have been created");
+  await act(async () => {
+    es.open();
+    await addressPromise;
+  });
+
+  assert.equal(w.latest.agentRunning, true, "optimistic running state, same as a normal prompt");
+  const continueCalls = callsTo("POST", "/api/agent/s1").filter((c) => c.body?.type === "continue");
+  assert.equal(continueCalls.length, 1);
+  assert.deepEqual(continueCalls[0].body, { type: "continue", reason: "advisor" });
+
+  // The resumed turn reports agent_start/agent_end over that same stream,
+  // exactly like a normal prompt — not a second, parallel state machine.
+  await act(async () => {
+    es.emit({ type: "agent_start" });
+    es.emit({ type: "agent_end", isTerminal: true });
+  });
+  await settle();
+  assert.equal(w.latest.agentRunning, false);
+});
+
+test("handleAddressAdvisor surfaces a localized notice when this omp build does not support `continue`", async () => {
+  resetWorld();
+  primeSession("s1", [
+    userMsg("u0", "question"),
+    assistantMsg("a1", "answer"),
+    { role: "custom", customType: "advisor", content: "Consider X.", display: true },
+  ]);
+  const w = await mountSession("s1");
+  // Only the `continue` POST fails — the preceding get_state check (which
+  // also POSTs to the same URL) must keep succeeding via the default stub.
+  world.holds.push({
+    match: (method, url) => method === "POST" && url === "/api/agent/s1" && world.calls.at(-1)?.body?.type === "continue",
+    produce: async () => ({ status: 400, value: { error: "Unknown command: continue" } }),
+  });
+
+  let addressPromise;
+  await act(async () => {
+    addressPromise = w.latest.handleAddressAdvisor();
+    await sleep(30);
+  });
+  const es = lastEs();
+  await act(async () => {
+    es.open();
+    await addressPromise;
+  });
+
+  assert.ok(
+    w.latest.notices.some((n) => n.type === "error" && /can.?t resume/i.test(n.message)),
+    "a localized notice must explain this omp version cannot resume for advisor notes",
+  );
+  assert.equal(
+    w.latest.notices.some((n) => /Unknown command/i.test(n.message)),
+    false,
+    "the raw omp error text must not leak to the user",
+  );
+  assert.equal(w.latest.agentRunning, false, "a failed continue must roll back the optimistic running state");
+});
+
+/** Mount a session whose last turn failed, then click Retry on it. */
+async function startRetry(sid = "retry-run") {
+  primeSession(sid, [
+    userMsg("u0", "question"),
+    { ...assistantMsg("a1", ""), content: [], stopReason: "error", errorMessage: "401 invalid x-api-key" },
+  ]);
+  const w = await mountSession(sid);
+  let retryPromise;
+  await act(async () => {
+    retryPromise = w.latest.handleRetryRun();
+    await sleep(30); // let the pre-connect get_state POST settle
+  });
+  const es = lastEs();
+  assert.ok(es, "an EventSource must have been created");
+  await act(async () => {
+    es.open();
+    await retryPromise;
+  });
+  return { w, es };
+}
+
+test("handleRetryRun runs omp's /retry as a prompt with no user bubble and the run bookkeeping of a normal prompt", async () => {
+  resetWorld();
+  const { w, es } = await startRetry();
+  assert.equal(w.latest.agentRunning, true, "optimistic running state, same as a normal prompt");
+  const prompts = callsTo("POST", "/api/agent/retry-run").filter((c) => c.body?.type === "prompt");
+  assert.deepEqual(prompts.map((c) => c.body), [{ type: "prompt", message: "/retry" }]);
+  // omp replaces the failed turn instead of recording a new user message, so the transcript must not grow one.
+  assert.equal(w.latest.messages.some((message) => message.role === "user" && message.content === "/retry"), false);
+  assert.equal(w.latest.streamState.streamingMessage?.role === "user", false);
+
+  await act(async () => {
+    es.emit({ type: "agent_start" });
+    es.emit({ type: "agent_end", isTerminal: true });
+  });
+  await settle();
+  assert.equal(w.latest.agentRunning, false);
+});
+
+test("a /retry that fails again leaves the error to the replaced assistant message, with no notice beside it", async () => {
+  resetWorld();
+  const sid = "retry-fails-again";
+  const { w, es } = await startRetry(sid);
+  const failure = "401 invalid x-api-key";
+  // omp replaces the failed turn: the same user entry keeps its place and the assistant entry is a new one.
+  const replacement = { ...assistantMsg("a2", ""), content: [], timestamp: 99, stopReason: "error", errorMessage: failure };
+  await act(async () => {
+    es.emit({ type: "agent_start" });
+    es.emit({ type: "message_end", message: replacement }, { persist: false });
+    saveSession(sid, [userMsg("u0", "question"), replacement], ["e0", "e2"]);
+    publishSessionsChanged([sid]);
+  });
+  await settle();
+  await act(() => es.emit({ type: "agent_end", isTerminal: true }));
+  await settle();
+  assert.equal(w.latest.messages.at(-1).errorMessage, failure, "the retried turn carries the failure inline");
+  assert.deepEqual(w.latest.notices.filter((notice) => notice.type === "error"), [],
+    "the inline banner is the message: a run whose failure is saved must not also raise a notice");
+});
+
+test("the /retry announcement is not repeated as a notice; the run is the feedback", async () => {
+  resetWorld();
+  const { w, es } = await startRetry();
+  await act(() => {
+    es.emit({ type: "command_output", text: "Retrying the last failed turn." });
+    es.emit({ type: "agent_start" });
+  });
+  assert.deepEqual(w.latest.notices, []);
+  await act(() => es.emit({ type: "agent_end", isTerminal: true }));
+  await settle();
+});
+
+test("a /retry omp cannot act on reaches the user and ends the optimistic run", async () => {
+  resetWorld();
+  const { w } = await startRetry("retry-nothing");
+  await act(() => lastEs().emit({ type: "command_output", text: "Nothing to retry." }));
+  assert.ok(w.latest.notices.some((notice) => notice.message === "Nothing to retry."));
+  // omp answered without starting a run: the settlement poll ends the optimistic one (it is a builtin command, so
+  // no "the agent stopped without returning a response" error follows).
+  await settle(1600);
+  assert.equal(w.latest.agentRunning, false);
+  assert.equal(w.latest.notices.some((notice) => notice.type === "error"), false);
+});
