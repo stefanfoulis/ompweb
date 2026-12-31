@@ -484,6 +484,7 @@
   "chatInput.addProviders": "Add Providers",
   "chatInput.modelsLatest": "Latest",
   "chatInput.modelsAllVersions": "All versions",
+  "chatInput.modelSwitchNextStep": "Applies from the agent's next step, not to the reply being written now.",
   "chatInput.changeReasoning": "Change reasoning level",
   "chatInput.changeReasoningTitle": "Change reasoning level: {level}",
   "chatInput.reasoningAuto": "Auto",

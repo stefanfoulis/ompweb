@@ -468,6 +468,7 @@
   "chatInput.addProviders": "添加提供商",
   "chatInput.modelsLatest": "最新",
   "chatInput.modelsAllVersions": "所有版本",
+  "chatInput.modelSwitchNextStep": "从智能体的下一步开始生效，不影响正在撰写的回复。",
   "chatInput.changeReasoning": "更改思考等级",
   "chatInput.changeReasoningTitle": "更改思考等级：{level}",
   "chatInput.reasoningAuto": "自动",

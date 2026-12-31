@@ -477,6 +477,7 @@
   "chatInput.settings": "Nastavení",
   "chatInput.changeModel": "Změnit model",
   "chatInput.modelsLabel": "Modely",
+  "chatInput.modelSwitchNextStep": "Použije se od dalšího kroku agenta, ne na právě psanou odpověď.",
   "chatInput.providersLabel": "Poskytovatelé",
   "chatInput.addProviders": "Přidat poskytovatele",
   "chatInput.changeReasoning": "Změnit úroveň uvažování",

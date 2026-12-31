@@ -468,6 +468,7 @@
   "chatInput.addProviders": "プロバイダーを追加",
   "chatInput.modelsLatest": "最新",
   "chatInput.modelsAllVersions": "すべてのバージョン",
+  "chatInput.modelSwitchNextStep": "エージェントの次のステップから適用されます。現在書いている返信には反映されません。",
   "chatInput.changeReasoning": "思考レベルを変更",
   "chatInput.changeReasoningTitle": "思考レベルを変更: {level}",
   "chatInput.reasoningAuto": "自動",

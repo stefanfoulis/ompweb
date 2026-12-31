@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
+import "../tests/setup-dom.mjs";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { cleanup, fireEvent, render } from "@testing-library/react/pure.js";
 import { JSDOM } from "jsdom";
+
+window.matchMedia = globalThis.matchMedia;
 
 const { ChatInput, ModelErrorBanner, filterModelOptions } = await import("./ChatInput.tsx");
 const { setDraft, clearDraft } = await import("@/lib/draft-store");
@@ -46,6 +50,46 @@ test("shows Queue instead of Stop for typed text during a run", () => {
   } finally {
     clearDraft(draftKey);
   }
+});
+
+test("a model can be picked while a run streams, with a next-step note", (t) => {
+  t.after(cleanup);
+  const picks = [];
+  const reachedWindow = [];
+  const onWindowKeyDown = (event) => reachedWindow.push(event.key);
+  window.addEventListener("keydown", onWindowKeyDown);
+  t.after(() => window.removeEventListener("keydown", onWindowKeyDown));
+  const props = {
+    async onSend() { return { status: "accepted" }; },
+    onAbort() {},
+    onModelChange: (provider, modelId) => picks.push([provider, modelId]),
+    model: { provider: "codex", modelId: "one" },
+    modelList: [
+      { provider: "codex", id: "one", name: "Model One" },
+      { provider: "codex", id: "two", name: "Model Two" },
+    ],
+    isStreaming: true,
+  };
+  const view = render(React.createElement(ChatInput, props));
+  const trigger = view.container.querySelector(".composer-model-control > button");
+  assert.equal(trigger.disabled, false);
+
+  fireEvent.click(trigger);
+  assert.match(view.getByRole("note").textContent, /(next step|chatInput\.modelSwitchNextStep)/);
+  fireEvent.click(view.getAllByRole("menuitemradio", { name: /Model Two/ })[0]);
+  assert.deepEqual(picks, [["codex", "two"]]);
+
+  // Escape closes the open picker without reaching the global stop-the-run shortcut.
+  fireEvent.click(trigger);
+  fireEvent.keyDown(view.getAllByRole("menuitemradio", { name: /Model Two/ })[0], { key: "Escape" });
+  assert.equal(view.queryByRole("note"), null);
+  assert.equal(trigger.getAttribute("aria-expanded"), "false");
+  assert.deepEqual(reachedWindow, []);
+
+  view.rerender(React.createElement(ChatInput, { ...props, isStreaming: false }));
+  fireEvent.click(trigger);
+  assert.equal(trigger.getAttribute("aria-expanded"), "true");
+  assert.equal(view.queryByRole("note"), null);
 });
 
 test("renders the upstream model error", () => {

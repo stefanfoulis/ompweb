@@ -2259,7 +2259,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   // A failed load surfaces modelError; only an in-flight load shows the
   // loading chip, so "no models" can only appear after the fetch settled.
   const showModelsLoading = Boolean(modelsLoading) && !modelError;
-  const modelSelectorDisabled = isStreaming || (showModelsLoading && modelOptions.length === 0);
+  // The picker stays open for business during a run: omp reads the model before
+  // every provider request, so a pick applies from the run's next step.
+  const modelSelectorDisabled = showModelsLoading && modelOptions.length === 0;
 
   const compactSavedTokens = compactResult
     ? Math.max(0, compactResult.tokensBefore - compactResult.estimatedTokensAfter)
@@ -3574,7 +3576,19 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             </div>
             {/* Model selector — compact text button with dropdown */}
             {(modelOptions.length > 0 || currentName || modelError || showModelsLoading) && onModelChange && (
-              <div ref={dropdownRef} className="composer-model-control" style={{ position: "relative", minWidth: 0 }}>
+              <div
+                ref={dropdownRef}
+                className="composer-model-control"
+                style={{ position: "relative", minWidth: 0 }}
+                onKeyDown={(event) => {
+                  // Keep Escape from reaching the global shortcut, which stops the run.
+                  if (modelDropdownOpen && event.key === "Escape") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setModelDropdownOpen(false);
+                  }
+                }}
+              >
                 <button
                   ref={modelTriggerRef}
                   onClick={() => setModelDropdownOpen((v) => !v)}
@@ -3599,7 +3613,6 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                     transition: "background var(--dur-fast) var(--ease-out-warm), color var(--dur-fast) var(--ease-out-warm)",
                   }}
                   onMouseEnter={(e) => {
-                    if (isStreaming) return;
                     e.currentTarget.style.background = "var(--bg-hover)";
                     e.currentTarget.style.color = "var(--text)";
                   }}
@@ -3657,6 +3670,14 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                         <span className="picker-panel-title">{t("chatInput.modelsLabel")}</span>
                         <span className="picker-panel-count">{modelOptions.length}</span>
                       </div>
+                      {isStreaming && (
+                        <div
+                          role="note"
+                          style={{ flexShrink: 0, padding: "5px 10px", fontSize: 11, color: "var(--text-muted)", borderBottom: "1px solid var(--border)" }}
+                        >
+                          {t("chatInput.modelSwitchNextStep")}
+                        </div>
+                      )}
                       <ModelPickerPanel
                         modelOptions={modelOptions}
                         filteredModelOptions={filteredModelOptions}
