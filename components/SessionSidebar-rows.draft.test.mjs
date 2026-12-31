@@ -9,6 +9,9 @@ const { ChatInput } = await import("./ChatInput.tsx");
 const { SessionItem } = await import("@/components/SessionSidebar-rows");
 const { clearDraft, setDraft } = await import("@/lib/draft-store");
 
+// The composer cases below submit with a bare Enter.
+localStorage.setItem("omp-web:enter-adds-line", "false");
+
 const session = (id) => ({ id, name: id, firstMessage: "", cwd: "/w", modified: new Date().toISOString() });
 const row = (id) => React.createElement(SessionItem, { session: session(id), isSelected: false, onClick() {}, relativeTimeNow: Date.now() });
 const mark = () => screen.queryByRole("img", { name: "Unsent draft" });

@@ -40,6 +40,58 @@ export function setSubmitDuringRunBehavior(behavior: SubmitDuringRunBehavior): v
   }
 }
 
+const ENTER_ADDS_LINE_KEY = "omp-web:enter-adds-line";
+const enterAddsLineListeners = new Set<() => void>();
+
+/**
+ * Whether a bare Enter in a composer adds a line, leaving Ctrl/Cmd+Enter to
+ * send. On by default, so a half-written message is not sent by accident.
+ */
+export function getEnterAddsLine(): boolean {
+  if (typeof window === "undefined") return true;
+  try {
+    return window.localStorage.getItem(ENTER_ADDS_LINE_KEY) !== "false";
+  } catch {
+    // storage unavailable — fall through to the default
+  }
+  return true;
+}
+
+export function setEnterAddsLine(on: boolean): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(ENTER_ADDS_LINE_KEY, String(on));
+  } catch {
+    // storage unavailable — the preference simply won't persist
+  }
+  for (const listener of enterAddsLineListeners) listener();
+}
+
+/** For `useSyncExternalStore`: a mounted composer shows the shortcut in tooltips. */
+export function subscribeEnterAddsLine(onChange: () => void): () => void {
+  enterAddsLineListeners.add(onChange);
+  return () => {
+    enterAddsLineListeners.delete(onChange);
+  };
+}
+
+/**
+ * Whether a keydown in a composer submits it. Ctrl/Cmd+Enter always does,
+ * also on the mobile breakpoint, where a hardware keyboard may be attached.
+ * A bare Enter does only with the preference off, and never on mobile: soft
+ * keyboards rarely offer Shift+Enter. The caller handles IME composition and
+ * leaves any other key to the browser, which inserts the newline itself.
+ */
+export function isSubmitKey(
+  event: { key: string; shiftKey: boolean; ctrlKey: boolean; metaKey: boolean },
+  isMobile: boolean,
+  enterAddsLine: boolean = getEnterAddsLine(),
+): boolean {
+  if (event.key !== "Enter" || event.shiftKey) return false;
+  if (event.ctrlKey || event.metaKey) return true;
+  return !isMobile && !enterAddsLine;
+}
+
 /** Ghost-text word completion: `auto` enables it only with a physical keyboard. */
 export type WordCompletionMode = "auto" | "on" | "off";
 

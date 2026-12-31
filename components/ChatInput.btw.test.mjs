@@ -9,6 +9,7 @@ const { ChatInput } = await import("./ChatInput.tsx");
 const { clearDraft, getDraft } = await import("@/lib/draft-store");
 
 beforeEach(() => {
+  localStorage.setItem("omp-web:enter-adds-line", "false");
   window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
   // Typing "/" opens the slash menu, which scrolls its active row into view.
   window.HTMLElement.prototype.scrollIntoView = () => {};

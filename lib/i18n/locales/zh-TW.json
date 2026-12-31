@@ -1700,6 +1700,8 @@
   "settingsConfig.touchTargetsAccessible": "易用無障礙 (44px)",
   "settingsConfig.messageDuringActiveRun": "代理執行中傳送訊息",
   "settingsConfig.messageDuringActiveRunDesc": "當代理執行中提交訊息輸入框時的行為。「引導」會中斷執行；「排入後續」會在完成後傳送。",
+  "settingsConfig.enterAddsLine": "按 Enter 換行",
+  "settingsConfig.enterAddsLineDesc": "按 Ctrl+Enter（Mac 上為 ⌘+Enter）傳送訊息。關閉後，按 Enter 傳送，按 Shift+Enter 換行。在手機上，Enter 一律換行。",
   "settingsConfig.steerCurrentRun": "引導目前執行",
   "settingsConfig.queueFollowUp": "排入後續",
   "settingsConfig.wordCompletion": "單字自動補全",

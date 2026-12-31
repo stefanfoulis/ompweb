@@ -10,6 +10,7 @@ const { useSidebarHistory } = await import("@/hooks/useSidebarHistory");
 const { clearDraft, getDraft } = await import("@/lib/draft-store");
 
 beforeEach(() => {
+  localStorage.setItem("omp-web:enter-adds-line", "false");
   window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
 });
 afterEach(() => {

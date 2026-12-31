@@ -363,6 +363,7 @@ function ownRoot(view) {
 beforeEach(() => {
   visibilityState = "hidden";
   localStorage.clear();
+  localStorage.setItem("omp-web:enter-adds-line", "false");
   sessionStorage.clear();
   for (const { target, key, replacement } of overrides) {
     Object.defineProperty(target, key, { configurable: true, ...replacement });

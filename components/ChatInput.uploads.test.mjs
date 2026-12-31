@@ -81,6 +81,9 @@ afterEach(() => {
   completionProof = undefined;
 });
 
+// These cases submit with a bare Enter.
+localStorage.setItem("omp-web:enter-adds-line", "false");
+
 const SEND = /^(Send|chatInput\.send)$/;
 const UPLOADING = /1 uploading|chatInput\.uploadsPending/;
 const AS_FILE_NOTICE = /too large to send inline|chatInput\.imagesAsFile/;

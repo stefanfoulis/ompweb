@@ -1675,6 +1675,8 @@
   "settingsConfig.touchTargetsAccessible": "Přístupné (44px)",
   "settingsConfig.messageDuringActiveRun": "Zpráva během aktivního běhu",
   "settingsConfig.messageDuringActiveRunDesc": "Určuje, co udělá pole zprávy při odeslání během běhu agenta. Volba Usměrnit přeruší běh; Zařadit pokračování doručí zprávu po dokončení.",
+  "settingsConfig.enterAddsLine": "Enter vloží nový řádek",
+  "settingsConfig.enterAddsLineDesc": "Zprávu odešle Ctrl+Enter (na Macu ⌘+Enter). Vypnuto: Enter odesílá a Shift+Enter vkládá nový řádek. Na telefonu Enter vždy vkládá nový řádek.",
   "settingsConfig.steerCurrentRun": "Usměrnit aktuální běh",
   "settingsConfig.queueFollowUp": "Zařadit pokračování",
   "settingsConfig.wordCompletion": "Dokončování slov",

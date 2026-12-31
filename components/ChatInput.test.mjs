@@ -45,7 +45,7 @@ test("shows Queue instead of Stop for typed text during a run", () => {
     );
 
     assert.match(html, />(Queue|chatInput\.queue)</);
-    assert.match(html, /title="(Queue this message after the agent finishes|chatInput\.queueMessage)"/);
+    assert.match(html, /title="(Queue this message after the agent finishes|chatInput\.queueMessage) \(Ctrl\+Enter\)"/);
     assert.doesNotMatch(html, />(Stop|chatInput\.stop)</);
   } finally {
     clearDraft(draftKey);

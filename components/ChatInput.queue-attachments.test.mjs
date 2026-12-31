@@ -38,6 +38,7 @@ function override(target, key, replacement) {
 }
 
 beforeEach(() => {
+  localStorage.setItem("omp-web:enter-adds-line", "false");
   window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
   globalThis.FileReader = TestFileReader;
   URL.createObjectURL ??= () => "blob:test";
@@ -148,7 +149,7 @@ test("a stored Steer preference turns the primary button into Steer, which steer
   await user.type(screen.getByRole("textbox"), "look at this");
   assert.equal(Boolean(screen.queryByRole("button", { name: /^queue$/i })), false, "the button no longer claims to queue");
   const steer = screen.getByRole("button", { name: /^steer$/i });
-  assert.equal(steer.title, "Interrupt the current run and inject this message now");
+  assert.equal(steer.title, "Interrupt the current run and inject this message now (Enter)");
   fireEvent.click(steer);
   await waitFor(() => assert.equal(calls.length, 1));
   assert.equal(calls[0].name, "onSteer", "touch devices without Enter can steer");

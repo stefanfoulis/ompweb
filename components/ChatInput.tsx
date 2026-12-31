@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useRef, useState, useCallback, useEffect, useLayoutEffect, useImperativeHandle, forwardRef, memo, KeyboardEvent } from "react";
+import React, { useRef, useState, useCallback, useEffect, useLayoutEffect, useImperativeHandle, useSyncExternalStore, forwardRef, memo, KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { Brain, ChevronDown, ClipboardPaste, CornerDownRight, ListChecks, Loader2, Maximize2, Mic, Paperclip, Plus, RotateCw, Shrink, Snail, Sparkles, Terminal, Wrench, X, Zap } from "lucide-react";
-import { getSubmitDuringRunBehavior, isWordCompletionEnabled } from "@/lib/composer-prefs";
+import { getEnterAddsLine, getSubmitDuringRunBehavior, isSubmitKey, isWordCompletionEnabled, subscribeEnterAddsLine } from "@/lib/composer-prefs";
+import { isMacPlatform } from "@/lib/navigation-history";
 import type { BuiltinSlashCommandResult, CompactResultInfo, PromptSendOptions, PromptSubmissionResult, QueuedMessages, SlashCommandInfo } from "@/hooks/useAgentSession";
 import type { ActiveGoal, ActivePlan } from "@/lib/web-mode-state";
 import { toast } from "@/components/ui/toast";
@@ -292,6 +293,15 @@ export interface ChatInputHandle {
 }
 const COMPOSITION_END_ENTER_GRACE_MS = 100;
 
+/** The key that submits the composer on a hardware keyboard, as shown in button tooltips. */
+function submitShortcutLabel(): string {
+  if (!getEnterAddsLine()) return "Enter";
+  return isMacPlatform() ? "⌘+Enter" : "Ctrl+Enter";
+}
+
+// The server knows neither the stored preference nor the platform.
+const serverSubmitShortcutLabel = () => "Ctrl+Enter";
+
 // The history / slash / @ menus are absolutely positioned relative to the
 // composer input. On the empty-session page the composer sits inside an
 // `overflow-y-auto` wrapper, so the part of a menu that extends past that
@@ -402,6 +412,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   onOpenProviders,
 }: Props, ref) {
   const isMobile = useIsMobile();
+  const submitShortcut = useSyncExternalStore(subscribeEnterAddsLine, submitShortcutLabel, serverSubmitShortcutLabel);
   // Read per render so a Settings change applies on the next keystroke.
   const wordCompletionOn = isWordCompletionEnabled();
   const wordPrediction = useWordPrediction(
@@ -1888,6 +1899,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   const primaryActionMode = primaryActionQueuesMessage && onSteer && getSubmitDuringRunBehavior() === "steer" ? "steer" : "followup";
   // `!cmd` runs at once even during a run (sendQueued hands it to handleSend), so the button must not offer to queue it.
   const primaryActionRunsShell = primaryActionQueuesMessage && bashMode;
+  // No hint without a hardware keyboard, nor while dictating: the recording
+  // deck replaces the textarea and Enter converts the recording instead.
+  const submitHint = isMobile || dictationCapturing ? "" : ` (${submitShortcut})`;
 
   // ── Queued follow-up bar ────────────────────────────────────────────────
   // Texts are mirrored locally; mutations wait for native acknowledgement.
@@ -2025,6 +2039,10 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       }
 
 
+      // Ctrl/Cmd+Enter sends the text as typed, so only a bare Enter (or Tab)
+      // accepts the highlighted entry of an open menu.
+      const acceptsMenuEntry = e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey);
+
       if (historyMenuOpen && !isComposing) {
         if (e.key === "ArrowDown") {
           e.preventDefault();
@@ -2041,7 +2059,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
           setHistoryMenuOpen(false);
           return;
         }
-        if ((e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) && inputHistory[historyActiveIndex]) {
+        if (acceptsMenuEntry && inputHistory[historyActiveIndex]) {
           e.preventDefault();
           applyHistoryInput(inputHistory[historyActiveIndex]);
           return;
@@ -2074,7 +2092,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
           setSlashMenuOpen(false);
           return;
         }
-        if ((e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) && filteredSlashCommands[slashActiveIndex]) {
+        if (acceptsMenuEntry && filteredSlashCommands[slashActiveIndex]) {
           e.preventDefault();
           applySlashCommand(filteredSlashCommands[slashActiveIndex]);
           return;
@@ -2099,7 +2117,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
           setAtMenuOpen(false);
           return;
         }
-        if ((e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) && atMatches[atActiveIndex]) {
+        if (acceptsMenuEntry && atMatches[atActiveIndex]) {
           e.preventDefault();
           applyAtCompletion(atMatches[atActiveIndex]);
           return;
@@ -2152,9 +2170,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         return;
       }
 
-      // Soft keyboards rarely offer Shift+Enter; on the mobile breakpoint Enter
-      // inserts a newline and the Send button submits.
-      if (e.key === "Enter" && !e.shiftKey && !isMobile) {
+      // Any other Enter is left to the browser, whose own newline insertion
+      // keeps undo and autosize working.
+      if (isSubmitKey(e, isMobile)) {
         e.preventDefault();
         if (submissionBlockedRef.current) return;
         if (isStreaming && (onSteer || onFollowUp)) {
@@ -4129,7 +4147,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                   else sendQueued(primaryActionMode);
                 }}
                 disabled={submissionBlocked || isTranscribing}
-                title={primaryActionRunsShell ? t("chatInput.runShell") : t(primaryActionMode === "steer" ? "chatInput.steerNowTitle" : "chatInput.queueMessage")}
+                title={(primaryActionRunsShell ? t("chatInput.runShell") : t(primaryActionMode === "steer" ? "chatInput.steerNowTitle" : "chatInput.queueMessage")) + submitHint}
                 style={{
                   display: "flex", alignItems: "center", gap: 6,
                   background: "var(--accent-strong)",
@@ -4180,7 +4198,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                 disabled={submissionBlocked || isTranscribing || (!btwMode && uploadsBlockSend) || !(isRecording || isPaused || isReviewing || value.trim() || hasAttachments)}
                 title={!btwMode && uploadsBlockSend
                   ? (failedUploadCount > 0 ? t("chatInput.uploadsFailedBlock", { count: failedUploadCount }) : t("chatInput.uploadsWaiting", { count: uploadingCount }))
-                  : isRecording || isPaused || isReviewing ? t("chatInput.sendDictation") : t("chatInput.send")}
+                  : isRecording || isPaused || isReviewing ? t("chatInput.sendDictation") : t("chatInput.send") + submitHint}
                 style={{
                   display: "flex", alignItems: "center", gap: 6,
                   background: (isRecording || isPaused || isReviewing || isTranscribing || value.trim() || hasAttachments) ? "var(--accent-strong)" : "var(--bg-panel)",
