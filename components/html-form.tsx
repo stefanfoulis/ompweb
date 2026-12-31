@@ -95,7 +95,7 @@ export function planForm(root: ParentNode, prefix: string, otherLabel: string): 
 
 /** Whether a required Other-bearing group has an answer: an option, or Other text. */
 export function syncOtherValidity(form: HTMLFormElement) {
-  for (const other of queryAll<HTMLInputElement>(form, "input[data-other]")) {
+  for (const other of queryAll<HTMLTextAreaElement>(form, "textarea[data-other]")) {
     const { other: name, otherType: type = "" } = other.dataset;
     const answered = other.value.trim() !== "" || namedInputs(form, name!, type).some((input) => input.checked && !input.disabled);
     other.setCustomValidity(other.dataset.required && !answered ? (type === "checkbox" ? "Select at least one" : "Required") : "");
@@ -103,22 +103,24 @@ export function syncOtherValidity(form: HTMLFormElement) {
 }
 
 function otherBox({ type, name, required }: OtherGroup, ctx: FormCtx, key: string) {
-  return createElement("input", {
+  return createElement("textarea", {
     key,
-    type: "text",
+    rows: 1,
     "data-other": name,
     "data-other-type": type,
     "data-required": required || undefined,
     "aria-label": ctx.otherLabel,
     placeholder: ctx.otherLabel,
     // Typing a radio group's own answer drops the picked option, as in omp.
-    onInput: (event: { currentTarget: HTMLInputElement }) => {
+    onInput: (event: { currentTarget: HTMLTextAreaElement }) => {
       const box = event.currentTarget;
       if (type === "radio" && box.value.trim() !== "" && box.form) for (const radio of namedInputs(box.form, name, type)) radio.checked = false;
       if (box.form) syncOtherValidity(box.form);
     },
     className: "extension-field",
-    style: { width: "100%" },
+    // Grows with the answer, then scrolls. Centring keeps a single line in the
+    // middle where the touch-target rules make the box taller than its line.
+    style: { width: "100%", resize: "none", fieldSizing: "content", maxHeight: 200, alignContent: "center" },
   });
 }
 
@@ -234,7 +236,7 @@ export function readFormData(form: HTMLFormElement): HtmlFormData {
     if (type === "radio" || type === "checkbox") {
       const options = namedInputs(form, name, type);
       const checked = options.filter((input) => input.checked && !input.disabled).map((input) => input.value);
-      const other = queryAll<HTMLInputElement>(form, "input[data-other]").find((box) => box.dataset.other === name && box.dataset.otherType === type);
+      const other = queryAll<HTMLTextAreaElement>(form, "textarea[data-other]").find((box) => box.dataset.other === name && box.dataset.otherType === type);
       const typed = other?.value.trim();
       // Other's text joins a checkbox group's array; it stands in for a radio group's value only while no option is picked.
       if (type === "checkbox" && options.length > 1) data[name] = typed ? [...checked, typed] : checked;

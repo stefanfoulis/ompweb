@@ -132,7 +132,7 @@ function AskAnswerRow({ answer, notes }: { answer: AskFormAnswer; notes: AskOpti
   return (
     <div style={{ display: "grid", gap: 3 }}>
       <div style={{ fontSize: 12.5, color: "var(--text)", lineHeight: 1.4 }}>{answer.question}</div>
-      <div style={{ fontSize: 11.5, color: "var(--text)", fontStyle: "italic", overflowWrap: "anywhere" }}>
+      <div style={{ fontSize: 11.5, color: "var(--text)", fontStyle: "italic", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
         {answer.answer
           ? <>&ldquo;{answer.answer}&rdquo;</>
           : <span style={{ color: "var(--text-dim)" }}>{t("chatWindow.askResultNoSelection")}</span>}

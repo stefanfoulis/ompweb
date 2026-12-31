@@ -178,12 +178,12 @@ test("an open keyboard caps the panel to the visible area", () => {
   }
 });
 
-test("Enter in the Other field commits the answer and moves on to Review", () => {
+test("Ctrl+Enter in the Other field commits the answer and moves on to Review", () => {
   const { responses } = renderAttached();
   const other = otherField();
   fireEvent.focus(other);
   fireEvent.change(other, { target: { value: "Teal" } });
-  fireEvent.keyDown(other, { key: "Enter" });
+  fireEvent.keyDown(other, { key: "Enter", ctrlKey: true });
 
   // Leaving the field drops the on-screen keyboard, and the last question
   // lands on Review, where the footer's Submit lives: no second send control
@@ -198,18 +198,18 @@ test("Enter in the Other field commits the answer and moves on to Review", () =>
   }]);
 });
 
-test("Enter on an empty field stays put, and a multi question keeps collecting", () => {
+test("Ctrl+Enter on an empty field stays put, and a multi question keeps collecting", () => {
   renderAttached(askRequest([
     { id: "size", question: "Pick a size", options: [{ label: "S" }, { label: "M" }] },
     { id: "extras", question: "Pick extras", multi: true, options: [{ label: "Bag" }] },
   ]));
   const other = otherField();
   fireEvent.focus(other);
-  fireEvent.keyDown(other, { key: "Enter" });
+  fireEvent.keyDown(other, { key: "Enter", ctrlKey: true });
   assert.equal(screen.getByRole("tab", { name: /Pick a size/ }).getAttribute("aria-selected"), "true", "an empty field does not advance");
 
   fireEvent.change(other, { target: { value: "L" } });
-  fireEvent.keyDown(other, { key: "Enter" });
+  fireEvent.keyDown(other, { key: "Enter", ctrlKey: true });
   assert.equal(screen.getByRole("tab", { name: /Pick extras/ }).getAttribute("aria-selected"), "true");
 
   // A multi question keeps collecting answers: committing only leaves the
@@ -217,8 +217,23 @@ test("Enter on an empty field stays put, and a multi question keeps collecting",
   const multiOther = otherField();
   fireEvent.focus(multiOther);
   fireEvent.change(multiOther, { target: { value: "Strap" } });
-  fireEvent.keyDown(multiOther, { key: "Enter" });
+  fireEvent.keyDown(multiOther, { key: "Enter", ctrlKey: true });
   assert.equal(screen.getByRole("tab", { name: /Pick extras/ }).getAttribute("aria-selected"), "true", "a multi question stays put: there is more to pick");
+});
+
+test("on a phone a bare Enter in Other adds a line even with Enter set to send", () => {
+  const restore = stubMedia({ coarse: true, narrow: true });
+  localStorage.setItem("omp-web:enter-adds-line", "false");
+  try {
+    renderAttached();
+    const other = otherField();
+    fireEvent.change(other, { target: { value: "Teal" } });
+    assert.equal(fireEvent.keyDown(other, { key: "Enter" }), true, "the key is left to the browser");
+    assert.equal(screen.getByRole("tab", { name: /Color/ }).getAttribute("aria-selected"), "true");
+  } finally {
+    localStorage.clear();
+    restore();
+  }
 });
 
 test("without a visible-area API the panel keeps its CSS cap", () => {

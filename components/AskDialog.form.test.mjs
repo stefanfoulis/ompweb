@@ -2,7 +2,7 @@ import "../tests/setup-dom.mjs";
 import assert from "node:assert/strict";
 import test, { afterEach } from "node:test";
 import React from "react";
-const { cleanup, render, screen } = await import("@testing-library/react/pure.js");
+const { cleanup, fireEvent, render, screen, waitFor } = await import("@testing-library/react/pure.js");
 const { default: userEvent } = await import("@testing-library/user-event");
 
 // The same tabbed dialog answers omp's `formDialog` requests (the agent's own
@@ -10,7 +10,10 @@ const { default: userEvent } = await import("@testing-library/user-event");
 // the web-only notes / "Chat about this".
 const { AskDialog } = await import("./AskDialog.tsx");
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+});
 
 function renderForm(html, onRespond = () => {}) {
   render(React.createElement(AskDialog, {
@@ -299,6 +302,96 @@ test("loose content between fields shows on the next tab, and what trails the la
   assert.match(panelText(), /Read the migration notes first/);
   await user.click(screen.getByRole("tab", { name: "Review" }));
   assert.match(panelText(), /Cancelling leaves the service as it is/);
+});
+
+const selectedTab = () => screen.getByRole("tab", { selected: true }).textContent;
+const otherBox = () => screen.getByRole("textbox", { name: "Other (type your own)" });
+
+const planHtml = `<form>
+  <p>Which plan?</p>
+  <label><input type="radio" name="plan" value="free"> Free</label>
+  <label><input type="radio" name="plan" value="team"> Team</label>
+  <p>Which features?</p>
+  <label><input type="checkbox" name="features" value="search"> Search</label>
+  <label><input type="checkbox" name="features" value="sync"> Sync</label>
+</form>`;
+
+test("Enter in a form's Other box adds a line, which is submitted with the answer", async () => {
+  const user = userEvent.setup();
+  let response;
+  renderForm(planHtml, (_request, value) => { response = value; });
+
+  await user.type(otherBox(), "  first{Enter}second{Enter}");
+  assert.equal(otherBox().value, "  first\nsecond\n");
+  assert.equal(selectedTab(), "Which plan?");
+
+  await user.click(screen.getByRole("tab", { name: "Review" }));
+  assert.match(panelText(), /first\nsecond/);
+  await user.click(screen.getByRole("button", { name: "Submit" }));
+  assert.deepEqual(response, { data: { plan: "first\nsecond", features: [] } });
+});
+
+test("Ctrl+Enter in a form's Other box finishes a radio answer and only leaves a checkbox one", async () => {
+  const user = userEvent.setup();
+  let response;
+  renderForm(planHtml, (_request, value) => { response = value; });
+
+  await user.type(otherBox(), "enterprise{Control>}{Enter}{/Control}");
+  assert.equal(selectedTab(), "Which features?");
+  // Moving on hands focus to the panel a frame later; typing before that loses it.
+  await waitFor(() => assert.equal(document.activeElement, screen.getByRole("dialog")));
+
+  const features = otherBox();
+  await user.type(features, "offline{Control>}{Enter}{/Control}");
+  assert.equal(selectedTab(), "Which features?");
+  assert.notEqual(document.activeElement, features);
+  assert.equal(features.value, "offline");
+  assert.equal(response, undefined, "a key in Other never submits");
+});
+
+test("Escape in a form's Other box only leaves the box", async () => {
+  const user = userEvent.setup();
+  const responses = [];
+  renderForm(planHtml, (_request, value) => { responses.push(value); });
+
+  await user.type(otherBox(), "enterprise{Escape}");
+  assert.notEqual(document.activeElement, otherBox());
+  assert.equal(otherBox().value, "enterprise");
+  assert.deepEqual(responses, []);
+});
+
+test("the Enter that confirms an IME conversion leaves a form's Other box alone", async () => {
+  const user = userEvent.setup();
+  renderForm(planHtml);
+
+  await user.type(otherBox(), "enterprise");
+  assert.equal(fireEvent.keyDown(otherBox(), { key: "Enter", ctrlKey: true, keyCode: 229 }), true);
+  assert.equal(selectedTab(), "Which plan?");
+  assert.equal(document.activeElement, otherBox());
+});
+
+test("with 'Enter adds a new line' off, Enter finishes a form's Other answer and Shift+Enter adds a line", async () => {
+  localStorage.setItem("omp-web:enter-adds-line", "false");
+  const user = userEvent.setup();
+  renderForm(planHtml);
+
+  const plan = otherBox();
+  await user.type(plan, "first{Shift>}{Enter}{/Shift}second");
+  assert.equal(plan.value, "first\nsecond");
+  assert.equal(selectedTab(), "Which plan?");
+  await user.keyboard("{Enter}");
+  assert.equal(selectedTab(), "Which features?");
+  assert.equal(plan.value, "first\nsecond");
+});
+
+test("Enter in a form's only text input moves on to Review instead of sending", async () => {
+  const user = userEvent.setup();
+  let response;
+  renderForm(`<form><label>Service name? <input type="text" name="name"></label></form>`, (_request, value) => { response = value; });
+
+  await user.type(screen.getByRole("textbox", { name: /Service name/ }), "api{Enter}");
+  assert.equal(selectedTab(), "Review");
+  assert.equal(response, undefined);
 });
 
 // A 1x1 transparent PNG, the smallest valid payload omp's media loader could hand back.

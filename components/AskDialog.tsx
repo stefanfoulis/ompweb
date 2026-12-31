@@ -5,8 +5,10 @@ import { Maximize2, Minimize2 } from "lucide-react";
 import type { HtmlFormData, OptionNote, RpcAskDialogQuestion } from "@/lib/pi-types";
 import type { UiAskDialogResult, UiDialogRequest, UiDialogValue } from "@/lib/types";
 import { useI18n } from "@/lib/i18n";
+import { useIsMobile } from "@/hooks/useIsMobile";
 import { useModalDialog } from "@/hooks/useModalDialog";
-import { getAskDialogExpanded, getAskDialogHeight, setAskDialogExpanded, setAskDialogHeight } from "@/lib/composer-prefs";
+import { getAskDialogExpanded, getAskDialogHeight, isSubmitKey, setAskDialogExpanded, setAskDialogHeight } from "@/lib/composer-prefs";
+import { isImeConfirmEnter } from "@/lib/ime-enter";
 import { shouldDeferAttachedFocus, useKeyboardPressGuard, useMobileInputOpen, useViewportMaxHeight } from "./ExtensionDialog";
 import { planForm, planFormTabs, readFormData, syncOtherValidity, tabAnswers, tabControls, type FormPlan, type FormTab } from "./html-form";
 
@@ -105,8 +107,9 @@ interface Answer {
   isOption: boolean;
 }
 
+/** A text box Escape leaves first, so that it does not discard what was typed. */
 function isEditableElement(target: unknown): target is HTMLElement {
-  return target instanceof HTMLElement && target.dataset.askEditable === "1";
+  return target instanceof HTMLTextAreaElement || (target instanceof HTMLElement && target.dataset.askEditable === "1");
 }
 
 /**
@@ -213,6 +216,7 @@ export function AskDialog({
   const noteInputRef = useRef<HTMLInputElement>(null);
   const viewportMaxHeight = useViewportMaxHeight();
   const pressGuard = useKeyboardPressGuard();
+  const isMobile = useIsMobile();
   // Only meaningful while attached: the full-chat overlay keeps its single
   // size. Both persist the user's last choice per browser.
   const [expanded, setExpanded] = useState(() => getAskDialogExpanded());
@@ -500,6 +504,22 @@ export function AskDialog({
     requestAnimationFrame(() => panelRef.current?.focus());
   };
 
+  /**
+   * Keys of an Other box, in either panel. The composer's send key finishes the
+   * answer; any other Enter stays with the browser, which adds a line.
+   */
+  const handleOtherKeyDown = (event: ReactKeyboardEvent, box: HTMLTextAreaElement, multi: boolean, index: number) => {
+    if (isImeConfirmEnter(event) || !isSubmitKey(event, isMobile)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!box.value.trim()) return;
+    // The text is stored on every keystroke, so finishing means leaving the
+    // field — which drops the on-screen keyboard and gives the footer its room
+    // back — and, for a single answer, moving on exactly as picking an option does.
+    box.blur();
+    if (!multi) advanceAfterTab(index);
+  };
+
   const openNoteEditor = (noteKey: string) => {
     setNoteEditor(noteKey);
     requestAnimationFrame(() => noteInputRef.current?.focus());
@@ -663,18 +683,7 @@ export function AskDialog({
                 ? { selected: question.multi ? current.selected : [], other, otherChosen: true }
                 : { ...current, other, otherChosen: false });
             }}
-            onKeyDown={(event) => {
-              if (event.key !== "Enter" || event.shiftKey) return;
-              // The text is stored on every keystroke, so sending it means
-              // leaving the field — which drops the on-screen keyboard and
-              // gives the footer its room back — and, for a single answer,
-              // moving on exactly as picking an option does.
-              event.preventDefault();
-              event.stopPropagation();
-              if (!draft.other.trim()) return;
-              event.currentTarget.blur();
-              if (!question.multi) advanceAfterTab(index);
-            }}
+            onKeyDown={(event) => handleOtherKeyDown(event, event.currentTarget, question.multi ?? false, index)}
             style={{
               flex: 1,
               minWidth: 0,
@@ -743,7 +752,7 @@ export function AskDialog({
             return (
               <div key={tab.key} style={{ minWidth: 0, fontSize: 13, lineHeight: 1.5, overflowWrap: "anywhere" }}>
                 <span style={{ color: "var(--text-dim)" }}>{index + 1}. {tab.label}:</span>{" "}
-                <span style={{ color: answers.length > 0 ? "var(--text)" : "var(--status-warning)" }}>
+                <span style={{ color: answers.length > 0 ? "var(--text)" : "var(--status-warning)", whiteSpace: "pre-wrap" }}>
                   {answers.length > 0 ? answers.map((answer) => (answer.isOption ? answer.label : `"${answer.label}"`)).join(", ") : t("askDialog.unanswered")}
                 </span>
                 {noted.map(({ answer, text }) => (
@@ -776,7 +785,15 @@ export function AskDialog({
           if (index >= 0) advanceAfterTab(index);
         }
       }}
-      onSubmit={(event) => { event.preventDefault(); submit(); }}
+      onKeyDown={(event) => {
+        const box = event.target;
+        if (!(box instanceof HTMLTextAreaElement) || box.dataset.other === undefined) return;
+        // Only the active tab's controls are shown, so it is the box's tab.
+        handleOtherKeyDown(event, box, box.dataset.otherType === "checkbox", activeTab);
+      }}
+      // The browser submits a form on Enter in its only text input. Only the
+      // footer's Submit sends, after Review, so this just moves on.
+      onSubmit={(event) => { event.preventDefault(); advanceAfterTab(activeTab); }}
       className="extension-dialog-form"
     >
       {formTabs.map((tab, index) => tabPanel(
